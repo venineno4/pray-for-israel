@@ -6,6 +6,7 @@ import { safeStorage, randomId } from "./safeStorage";
 import {
   PRAYER_DURATION_MS as PRAYER_DURATION_MS_BY_TYPE,
   normalizePrayerType,
+  normalizeParticipantCount,
   type PrayerType,
 } from "@/utils/livePrayers";
 
@@ -69,7 +70,7 @@ export function fetchVisitorCountryCode(): Promise<string> {
 
 interface Options {
   /** Called right after the backend accepted the prayer */
-  onStarted?: (country: string, prayerType: PrayerType) => void;
+  onStarted?: (country: string, prayerType: PrayerType, participantCount: number) => void;
   /** Called after the session ended (manually or by auto-close) */
   onStopped?: () => void;
 }
@@ -198,7 +199,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
   }, [adoptActivePrayer, stopPraying]);
 
   const startPraying = useCallback(
-    async (selectedCountry: string, type: PrayerType = "individual") => {
+    async (selectedCountry: string, type: PrayerType = "individual", participants = 1) => {
       if (isSubmitting) return;
       setError(null);
 
@@ -212,6 +213,8 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
       const sessionId = sessionIdRef.current || randomId();
       sessionIdRef.current = sessionId;
       const prayerTypeToStart = normalizePrayerType(type);
+      // Individual → 1; group → 2..500
+      const participantCount = normalizeParticipantCount(prayerTypeToStart, participants);
       const endsAt = Date.now() + PRAYER_DURATION_MS_BY_TYPE[prayerTypeToStart];
 
       // Optimistic UI, exactly like the main site
@@ -237,6 +240,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
             country: selectedCountry,
             real_country: realCountry,
             prayer_type: prayerTypeToStart,
+            participant_count: participantCount,
           }),
         });
 
@@ -251,7 +255,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
         }
 
         scheduleAutoClose(endsAt, sessionId);
-        onStartedRef.current?.(selectedCountry, prayerTypeToStart);
+        onStartedRef.current?.(selectedCountry, prayerTypeToStart, participantCount);
       } catch (err: any) {
         console.error("[Widget] Failed to start praying:", err);
         setIsActive(false);

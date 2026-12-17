@@ -9,6 +9,7 @@ import { useLivePrayerStats } from "./useLivePrayerStats";
 import { useWidgetPrayerSession } from "./useWidgetPrayerSession";
 import WidgetCountryPicker from "./WidgetCountryPicker";
 import WidgetPrayerButtons from "./WidgetPrayerButtons";
+import WidgetGroupSizePicker from "./WidgetGroupSizePicker";
 import { trackWidgetPrayer, useMainSiteUrl } from "./widgetTracking";
 import { PRAYER_DURATION_MS, formatRemaining, type PrayerType } from "@/utils/livePrayers";
 
@@ -31,15 +32,18 @@ export default function PrayerWidget() {
   const MAIN_SITE_URL = useMainSiteUrl(VARIANT);
   // Which button (10m / 30m) opened the country picker — that prayer starts after the pick
   const pendingTypeRef = useRef<PrayerType>("individual");
+  // WE PRAY: second step asks the group size right after the country is chosen
+  const [sizeOpen, setSizeOpen] = useState(false);
+  const [pendingCountry, setPendingCountry] = useState("");
 
   const session = useWidgetPrayerSession({
-    onStarted: (country, prayerType) => {
-      // Counter bumps instantly (+1 for group and individual alike); then resync with the DB
-      stats.applyOptimistic(country, prayerType);
+    onStarted: (country, prayerType, participantCount) => {
+      // Counter bumps instantly (by the number of people praying); then resync with the DB
+      stats.applyOptimistic(country, prayerType, participantCount);
       stats.refresh();
       // Same GA4 event as the main site (+ widget_placement, prayer_type, prayer_duration);
       // runs only after /api/pray succeeded
-      trackWidgetPrayer(VARIANT, country, prayerType);
+      trackWidgetPrayer(VARIANT, country, prayerType, participantCount);
     },
     onStopped: () => {
       stats.refresh();
@@ -76,13 +80,28 @@ export default function PrayerWidget() {
   const handleCountrySubmit = useCallback(
     (country: string) => {
       setPickerOpen(false);
-      session.startPraying(country, pendingTypeRef.current);
+      if (pendingTypeRef.current === "group") {
+        setPendingCountry(country);
+        setSizeOpen(true);
+        return;
+      }
+      session.startPraying(country, "individual", 1);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.startPraying]
   );
 
+  const handleSizeSubmit = useCallback(
+    (participants: number) => {
+      setSizeOpen(false);
+      if (pendingCountry) session.startPraying(pendingCountry, "group", participants);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.startPraying, pendingCountry]
+  );
+
   const closePicker = useCallback(() => setPickerOpen(false), []);
+  const closeSize = useCallback(() => setSizeOpen(false), []);
 
   const count = stats.count;
   const noun = count === 1 ? "WATCHMAN" : "WATCHMEN";
@@ -172,6 +191,7 @@ export default function PrayerWidget() {
       </div>
 
       <WidgetCountryPicker isOpen={pickerOpen} onClose={closePicker} onSubmit={handleCountrySubmit} />
+      <WidgetGroupSizePicker isOpen={sizeOpen} country={pendingCountry} onClose={closeSize} onSubmit={handleSizeSubmit} />
     </div>
   );
 }

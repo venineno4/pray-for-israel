@@ -122,12 +122,13 @@ function initGaOnDemand(gaId: string, variant: WidgetVariant): (...args: unknown
 /**
  * Called only after /api/pray succeeded: lazily initialises GA4 and sends the same
  * event the main site sends (`prayer_successfully_started` with `country`,
- * `prayer_type`, `prayer_duration`), plus `widget_placement`. No-op if no GA ID is configured.
+ * `prayer_type`, `prayer_duration`, `participant_count`), plus `widget_placement`. No-op if no GA ID is configured.
  */
 export function trackWidgetPrayer(
   variant: WidgetVariant,
   country: string,
-  prayerType: PrayerType = "individual"
+  prayerType: PrayerType = "individual",
+  participantCount = 1
 ): void {
   if (typeof window === "undefined" || !GA_ID) return;
   try {
@@ -137,6 +138,7 @@ export function trackWidgetPrayer(
       widget_placement: getWidgetPlacement(variant),
       prayer_type: prayerType,
       prayer_duration: PRAYER_DURATION_MIN[prayerType],
+      participant_count: participantCount,
     });
   } catch {
     /* analytics must never break the widget */

@@ -22,7 +22,7 @@ export default function Home() {
       <div className="w-full max-w-6xl mx-auto lg:grid lg:grid-cols-[1fr_2fr] lg:gap-8 lg:items-start mt-0 md:mt-4">
         {/* Main Interactive Button - Left Column */}
         <div className="mb-4 lg:mb-0 flex justify-center lg:sticky lg:top-8 mt-4 lg:mt-0 px-4 md:px-0">
-          <PulsePrayerButton label="Click & Pray" />
+          <PulsePrayerButton label="I Pray" />
         </div>
 
         {/* Live Dashboard Section - Right Column */}

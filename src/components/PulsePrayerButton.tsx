@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { sendGAEvent } from "@next/third-parties/google";
 import { useState, useEffect, useRef } from "react";
 import CountryModal from "./CountryModal";
+import GroupSizeModal from "./GroupSizeModal";
+import ClickHandIcon from "./ClickHandIcon";
 import { supabase } from "@/utils/supabaseClient";
 import { isPwaStandalone } from "@/utils/pwaMode";
 import {
@@ -11,13 +13,15 @@ import {
   PRAYER_DURATION_MIN,
   formatRemaining,
   normalizePrayerType,
+  normalizeParticipantCount,
   type PrayerType,
 } from "@/utils/livePrayers";
 
 /**
  * Main-site prayer buttons: two circles side by side.
- *   - left  (gold):            individual prayer, 10 min ("Click & Pray")
- *   - right (navy + gold ring): group prayer, 30 min ("Group & Pray")
+ *   - left  (gold):            individual prayer, 10 min ("I PRAY", 1 person)
+ *   - right (navy + gold ring): group prayer, 30 min ("WE PRAY") — after the country,
+ *     a second step asks "How many people are praying?" (2–500, default 2)
  *
  * Active session persisted in localStorage `pfi_active_prayer`
  * ({ until, sessionId, country, type }). Entries without `type` (written by the
@@ -36,12 +40,15 @@ interface ActivePrayer {
 const CIRCLE_SIZE =
   "w-[128px] h-[128px] sm:w-36 sm:h-36 md:w-40 md:h-40 lg:w-36 lg:h-36 xl:w-40 xl:h-40";
 
-export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: string }) {
+export default function PulsePrayerButton({ label = "I Pray" }: { label?: string }) {
   const [isActive, setIsActive] = useState(false);
   const [activeType, setActiveType] = useState<PrayerType>("individual");
   const [until, setUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [isModalOpen, setIsModalOpen] = useState(false);
+  // WE PRAY second step: group size, asked right after the country is known
+  const [isSizeOpen, setIsSizeOpen] = useState(false);
+  const [pendingCountry, setPendingCountry] = useState("");
   const [sessionId, setSessionId] = useState("");
   const [userId, setUserId] = useState("");
   const [selectedCountry, setSelectedCountry] = useState<string>("");
@@ -186,8 +193,30 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
     }
   };
 
-  const handleCountrySelect = async (country: string) => {
-    const prayerType = pendingTypeRef.current;
+  /**
+   * Single entry point once the country is known (picked in CountryModal — or any
+   * future saved-country shortcut): WE PRAY always asks for the group size first,
+   * I PRAY starts immediately with 1 person.
+   */
+  const beginPrayer = (country: string) => {
+    setIsModalOpen(false);
+    if (pendingTypeRef.current === "group") {
+      setPendingCountry(country);
+      setIsSizeOpen(true);
+      return;
+    }
+    startPrayer(country, "individual", 1);
+  };
+
+  const handleCountrySelect = (country: string) => beginPrayer(country);
+
+  const handleGroupSizeConfirm = (participants: number) => {
+    setIsSizeOpen(false);
+    if (pendingCountry) startPrayer(pendingCountry, "group", participants);
+  };
+
+  const startPrayer = async (country: string, prayerType: PrayerType, participantsInput: number) => {
+    const participantCount = normalizeParticipantCount(prayerType, participantsInput);
     setSelectedCountry(country);
     setIsModalOpen(false);
     setIsActive(true);
@@ -225,6 +254,7 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
           country: country,
           real_country: realCountry,
           prayer_type: prayerType,
+          participant_count: participantCount,
         }),
       });
 
@@ -243,6 +273,7 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
           launch_mode: isPwaStandalone() ? 'pwa' : 'browser',
           prayer_type: prayerType,
           prayer_duration: PRAYER_DURATION_MIN[prayerType],
+          participant_count: participantCount,
         });
       } catch (_) {}
       try {
@@ -285,27 +316,23 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
 
   const remainingLabel = until ? formatRemaining(until - now) : "";
 
-  const renderIdleLabel = (text: string, minutes: number, isGroup: boolean) => {
-    const parts = text.includes("&") ? text.split("&") : [text, ""];
-    return (
-      <div className="flex flex-col items-center justify-center leading-none">
-        <span className="text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-2xl font-black uppercase tracking-wider">{parts[0].trim()}</span>
-        {parts[1] !== "" && (
-          <>
-            <span className={`text-sm md:text-xl lg:text-lg xl:text-xl font-serif italic my-0.5 md:my-1 ${isGroup ? "text-primary-gold opacity-95" : "opacity-80"}`}>&amp;</span>
-            <span className="text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-2xl font-black uppercase tracking-wider">{parts[1].trim()}</span>
-          </>
-        )}
-        <span
-          className={`mt-1.5 md:mt-2 text-[10px] md:text-[11px] font-bold tracking-[0.2em] pl-[0.2em] ${
-            isGroup ? "text-primary-gold" : "opacity-70"
-          }`}
-        >
-          {minutes} MIN
-        </span>
-      </div>
-    );
-  };
+  const renderIdleLabel = (text: string, minutes: number, isGroup: boolean) => (
+    <div className="flex flex-col items-center justify-center leading-none">
+      <ClickHandIcon
+        className={`w-6 h-6 md:w-8 md:h-8 lg:w-7 lg:h-7 xl:w-8 xl:h-8 mb-1.5 md:mb-2 ${isGroup ? "text-primary-gold" : ""}`}
+      />
+      <span className="text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-2xl font-black uppercase tracking-wide whitespace-nowrap">
+        {text}
+      </span>
+      <span
+        className={`mt-1.5 md:mt-2 text-[10px] md:text-[11px] font-bold tracking-[0.2em] pl-[0.2em] ${
+          isGroup ? "text-primary-gold" : "opacity-70"
+        }`}
+      >
+        {minutes} MIN
+      </span>
+    </div>
+  );
 
   const renderActiveLabel = () => (
     <div className="flex flex-col items-center justify-center leading-none">
@@ -325,7 +352,7 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
     const thisActive = isActive && activeType === type;
     const otherActive = isActive && activeType !== type;
     const minutes = PRAYER_DURATION_MIN[type];
-    const text = isGroup ? "Group & Pray" : label;
+    const text = isGroup ? "We Pray" : label;
 
     let styles: string;
     if (thisActive) {
@@ -340,7 +367,7 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
 
     const ariaLabel = thisActive
       ? `${isGroup ? "Group" : "Individual"} prayer running, ${remainingLabel} left – tap to stop`
-      : `${isGroup ? "Group prayer" : "Click and pray"}, ${minutes} minutes`;
+      : `${isGroup ? "We pray (group)" : "I pray"}, ${minutes} minutes`;
 
     return (
       <div className={`relative flex items-center justify-center shrink-0 ${CIRCLE_SIZE}`}>
@@ -465,6 +492,13 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
         isOpen={isModalOpen} 
         onClose={() => setIsModalOpen(false)} 
         onSelect={handleCountrySelect} 
+      />
+
+      <GroupSizeModal
+        isOpen={isSizeOpen}
+        country={pendingCountry}
+        onClose={() => setIsSizeOpen(false)}
+        onConfirm={handleGroupSizeConfirm}
       />
     </div>
   );
