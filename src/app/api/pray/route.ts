@@ -6,8 +6,11 @@ import {
   normalizePrayerType,
   getRowExpiry,
   isMissingColumnError,
-  normalizeParticipantCount,
+  validateParticipantCount,
+  MIN_GROUP_PARTICIPANTS,
+  MAX_PARTICIPANTS,
 } from '@/utils/livePrayers';
+import { GROUP_COOLDOWN_MS, groupCooldownMessage } from '@/utils/groupCooldown';
 
 // --- In-memory sliding window rate limiter (DDoS guard only) ---
 // Relaxed threshold: allows large crowds on shared Wi-Fi (e.g., church networks).
@@ -56,6 +59,46 @@ function getSupabase() {
   return _supabase;
 }
 
+// --- Group prayer cooldown: one group prayer per user_id every 30 minutes ---
+// Enforced here (DB lookup by user_id, regardless of is_active + an HttpOnly cookie as a
+// secondary guard) and in the database by the BEFORE INSERT trigger
+// `trg_enforce_group_prayer_rules` (raises P0001), see supabase/migrations.
+const GROUP_COOLDOWN_COOKIE = 'pfi_group_cooldown';
+
+function cooldownResponse(until: number) {
+  const now = Date.now();
+  const retryAfterSec = Math.max(1, Math.ceil((until - now) / 1000));
+  return NextResponse.json(
+    {
+      success: false,
+      code: 'group_cooldown',
+      error: groupCooldownMessage(until, now),
+      retry_after_sec: retryAfterSec,
+      cooldown_until: new Date(until).toISOString(),
+    },
+    { status: 429, headers: { 'Retry-After': String(retryAfterSec) } }
+  );
+}
+
+/** End of the running group cooldown for this user (latest group row in the last 30 min), or null. */
+async function findGroupCooldownUntil(userId: string): Promise<{ until: number | null; error: unknown }> {
+  const since = new Date(Date.now() - GROUP_COOLDOWN_MS).toISOString();
+  const { data, error } = await getSupabase()
+    .from('prayers')
+    .select('started_at')
+    .eq('user_id', userId)
+    .eq('prayer_type', 'group')
+    .gte('started_at', since)
+    .order('started_at', { ascending: false })
+    .limit(1);
+  if (error) return { until: null, error };
+  const startedAt = (data as any[] | null)?.[0]?.started_at;
+  const started = startedAt ? Date.parse(startedAt) : NaN;
+  if (isNaN(started)) return { until: null, error: null };
+  const until = started + GROUP_COOLDOWN_MS;
+  return { until: until > Date.now() ? until : null, error: null };
+}
+
 export async function POST(req: NextRequest) {
   try {
     // Extract real client IP
@@ -78,8 +121,8 @@ export async function POST(req: NextRequest) {
     // Missing/unknown prayer_type → 'individual' (older clients keep working unchanged)
     const prayerType = normalizePrayerType(body.prayer_type);
     const durationMs = PRAYER_DURATION_MS_BY_TYPE[prayerType];
-    // Individual → always 1; group → clamped to 2..500 (default 2)
-    const participantCount = normalizeParticipantCount(prayerType, body.participant_count);
+    // Individual → always 1; group → an integer 2..10 ("10+" is sent as 10), otherwise 400
+    const participantCount = validateParticipantCount(prayerType, body.participant_count);
 
     // Basic validation
     if (!session_id || !user_id || !country) {
@@ -87,6 +130,32 @@ export async function POST(req: NextRequest) {
         { success: false, error: 'Missing required fields' },
         { status: 400 }
       );
+    }
+    if (participantCount === null) {
+      return NextResponse.json(
+        { success: false, error: `participant_count must be an integer between ${MIN_GROUP_PARTICIPANTS} and ${MAX_PARTICIPANTS} for group prayers` },
+        { status: 400 }
+      );
+    }
+
+    // --- Group cooldown (30 min per user_id, also after an early stop) ---
+    if (prayerType === 'group') {
+      // a) Secondary guard: HttpOnly cookie (may be missing / blocked in cross-site iframes —
+      //    its absence never blocks a start).
+      const cookieUntil = Number(req.cookies.get(GROUP_COOLDOWN_COOKIE)?.value);
+      if (Number.isFinite(cookieUntil) && cookieUntil > Date.now() && cookieUntil <= Date.now() + GROUP_COOLDOWN_MS) {
+        console.warn(`[Pray API] Group cooldown (cookie) for user_id: ${user_id}`);
+        return cooldownResponse(cookieUntil);
+      }
+      // b) Primary: any group row of this user_id started in the last 30 min (is_active true OR false)
+      const { until, error: cooldownError } = await findGroupCooldownUntil(user_id);
+      if (cooldownError) {
+        console.error('[Pray API] Group cooldown check error:', cooldownError);
+        // Don't block on query errors — the DB trigger still enforces the rule
+      } else if (until) {
+        console.warn(`[Pray API] Group cooldown (db) for user_id: ${user_id}`);
+        return cooldownResponse(until);
+      }
     }
 
     // --- Time-based concurrent session check (primary bot defense) ---
@@ -149,12 +218,36 @@ export async function POST(req: NextRequest) {
       ({ error } = await insertRow(level));
     }
 
+    if (error && (error as any).code === 'P0001') {
+      // Raised by the DB trigger trg_enforce_group_prayer_rules (group cooldown) → clean 429
+      console.warn(`[Pray API] Group cooldown (db trigger) for user_id: ${user_id}`);
+      const { until } = await findGroupCooldownUntil(user_id);
+      return cooldownResponse(until ?? Date.now() + GROUP_COOLDOWN_MS);
+    }
+
     if (error) {
       console.error('[Pray API] Supabase insert error:', error);
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
     console.log(`[Pray API] Prayer submitted from IP: ${clientIp}, user: ${user_id}, country: ${country}, type: ${prayerType}, participants: ${participantCount}`);
+
+    if (prayerType === 'group') {
+      const cooldownUntil = Date.now() + GROUP_COOLDOWN_MS;
+      const res = NextResponse.json({
+        success: true,
+        prayer_type: prayerType,
+        participant_count: participantCount,
+        cooldown_until: new Date(cooldownUntil).toISOString(),
+      });
+      // SameSite=None; Secure; Partitioned → also stored inside cross-site iframes where allowed (CHIPS)
+      res.headers.append(
+        'Set-Cookie',
+        `${GROUP_COOLDOWN_COOKIE}=${cooldownUntil}; Max-Age=${GROUP_COOLDOWN_MS / 1000}; Path=/api; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+      return res;
+    }
+
     return NextResponse.json({ success: true, prayer_type: prayerType, participant_count: participantCount });
 
   } catch (err) {

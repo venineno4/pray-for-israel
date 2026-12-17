@@ -8,6 +8,10 @@
 -- Backward compatible:
 --   * existing rows and inserts from older clients get participant_count = 1
 --   * the app treats a missing / NULL value as 1 as well
+--
+-- NOTE: the 1..500 range below was later narrowed to 1..10 (+ group cooldown
+-- trigger) by 20261217_group_cap_and_cooldown.sql. Re-running this file does not
+-- widen it again (the constraint is only added if it doesn't exist yet).
 -- ============================================================================
 
 -- 1) Column: individual = 1, group = 2..500 (validated by /api/pray)
