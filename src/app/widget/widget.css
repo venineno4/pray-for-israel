@@ -319,13 +319,24 @@
   min-width: 0;
 }
 .pfw-cta-row .pfw-cta {
-  padding: calc(var(--u) * 2.2) calc(var(--u) * 4.4);
-  font-size: calc(var(--u) * 3.7);
-  letter-spacing: 0.06em;
+  padding: calc(var(--u) * 2.2) calc(var(--u) * 3.6);
+  font-size: calc(var(--u) * 3.5);
+  letter-spacing: 0.05em;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+}
+/* Tapping-hand SVG icon in front of I PRAY / WE PRAY (currentColor) */
+.pfw-cta-icon {
+  display: inline-block;
+  width: 1.3em;
+  height: 1.3em;
+  margin-right: 0.32em;
+  vertical-align: -0.3em;
+}
+.pfw-cta.pfw-cta-group .pfw-cta-icon {
+  color: var(--pfw-gold);
 }
 .pfw-cta-sep {
   display: inline-block;
@@ -527,6 +538,112 @@
   font-size: calc(var(--u) * 3.4);
   font-style: italic;
   color: #9ca3af;
+}
+
+/* ── WE PRAY second step: "How many people are praying?" ─────────────────
+   Same frame as the country picker (.pfw-picker); content is vertically
+   centred and fits a 300×250 frame without scrolling. */
+.pfw-picker.pfw-size {
+  justify-content: center;
+}
+.pfw-size-context {
+  flex: 0 0 auto;
+  font-size: calc(var(--u) * 3);
+  font-weight: 600;
+  line-height: 1.2;
+  color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pfw-size-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 2.6);
+}
+.pfw-size-step {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--u) * 10.5);
+  height: calc(var(--u) * 10.5);
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 999px;
+  border: 1px solid #e5e7eb;
+  color: var(--pfw-navy);
+  font-size: calc(var(--u) * 6);
+  font-weight: 700;
+  line-height: 1;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+.pfw-size-step:hover:not(:disabled) {
+  background: #f3f4f6;
+}
+.pfw-size-step:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.pfw-size-input {
+  width: calc(var(--u) * 24);
+  min-width: 64px;
+  height: calc(var(--u) * 10.5);
+  min-height: 30px;
+  padding: 0 calc(var(--u) * 1.5);
+  border: 1px solid #e5e7eb;
+  border-radius: calc(var(--u) * 2.6);
+  background: #ffffff;
+  color: var(--pfw-navy);
+  /* >= 16px prevents iOS Safari from zooming the host page on focus */
+  font-size: max(16px, calc(var(--u) * 6));
+  font-weight: 900;
+  line-height: 1;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.pfw-size-input::-webkit-outer-spin-button,
+.pfw-size-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.pfw-size-input:focus {
+  border-color: transparent;
+  box-shadow: 0 0 0 2px var(--pfw-gold);
+}
+.pfw-size-input.is-invalid {
+  border-color: #fca5a5;
+}
+.pfw-size-submit {
+  flex: 0 0 auto;
+  width: 100%;
+  padding: calc(var(--u) * 2.6) calc(var(--u) * 3);
+  border-radius: 999px;
+  border: calc(var(--u) * 0.6) solid var(--pfw-gold);
+  background: radial-gradient(circle at 50% 30%, #163f7a 0%, var(--pfw-navy) 72%);
+  color: #ffffff;
+  font-size: calc(var(--u) * 3.8);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 0 calc(var(--u) * 5) rgba(212, 175, 55, 0.45);
+  transition: opacity 0.15s;
+}
+.pfw-size-submit:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pfw-size-submit:focus-visible,
+.pfw-size-step:focus-visible {
+  outline: 2px solid var(--pfw-gold);
+  outline-offset: 2px;
 }
 
 /* ── Animations ───────────────────────────────────────────────────────── */

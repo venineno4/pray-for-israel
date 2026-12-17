@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { supabase } from "@/utils/supabaseClient";
 import { getFlagForCountry, COUNTRIES } from "@/utils/countries";
-import { fetchLivePrayers, isStrongLight, type LiveCountryStat } from "@/utils/livePrayers";
+import { fetchLivePrayers, isStrongLight, getRowParticipants, isMissingColumnError, type LiveCountryStat } from "@/utils/livePrayers";
 import dynamic from "next/dynamic";
 const LiveMap = dynamic(() => import("./LiveMap"), { ssr: false, loading: () => <div className="w-full h-full flex items-center justify-center text-gray-400">Loading map...</div> });
 // import NotificationReminder from "./NotificationReminder";
@@ -91,14 +91,21 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
         // Paginate to avoid 1000-row limit in PostgREST
         let allData: any[] = [];
         let count = 0;
+        // participant_count (group size) is included when the column exists;
+        // older / NULL rows count as 1 person.
+        let selectCols = "session_id, user_id, country, participant_count";
         
         while (true) {
           const { data, error } = await supabase
             .from("prayers")
-            .select("session_id, user_id, country")
+            .select(selectCols)
             .gte("started_at", limitDate)
             .range(count, count + 999);
             
+          if (error && count === 0 && selectCols.includes("participant_count") && isMissingColumnError(error)) {
+            selectCols = "session_id, user_id, country";
+            continue;
+          }
           if (error) throw error;
           
           if (data && data.length > 0) {
@@ -118,9 +125,16 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
         );
 
         // Global Aggregation
-        const totalPrayers = allData.length;
-        const uniqueUsers = new Set(allData.map(d => d.user_id || d.session_id));
-        const uniquePrayers = uniqueUsers.size;
+        // Total = every session counted with its people (individual 1, group = its size).
+        // Unique = per device (user_id, fall back to session_id) its largest group size, summed.
+        const totalPrayers = allData.reduce((sum, d) => sum + getRowParticipants(d), 0);
+        const uniqueUsers = new Map<string, number>();
+        allData.forEach(d => {
+          const key = d.user_id || d.session_id;
+          uniqueUsers.set(key, Math.max(uniqueUsers.get(key) || 0, getRowParticipants(d)));
+        });
+        let uniquePrayers = 0;
+        uniqueUsers.forEach(n => { uniquePrayers += n; });
 
         if (metricType === "total") {
           setTotalHistorical(totalPrayers);
@@ -129,24 +143,28 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
         }
 
         // Country Aggregation
-        const countryMap = new Map<string, { total: number, unique: Set<string> }>();
+        const countryMap = new Map<string, { total: number, unique: Map<string, number> }>();
         
         allData.forEach(row => {
           if (!countryMap.has(row.country)) {
-            countryMap.set(row.country, { total: 0, unique: new Set() });
+            countryMap.set(row.country, { total: 0, unique: new Map() });
           }
           const cData = countryMap.get(row.country)!;
-          cData.total += 1;
+          const people = getRowParticipants(row);
+          cData.total += people;
           // Use user_id if available (persistent), fall back to session_id
-          cData.unique.add(row.user_id || row.session_id);
+          const key = row.user_id || row.session_id;
+          cData.unique.set(key, Math.max(cData.unique.get(key) || 0, people));
         });
 
         const newCountryStats: CountryStat[] = [];
         countryMap.forEach((val, country) => {
+          let unique = 0;
+          val.unique.forEach(n => { unique += n; });
           newCountryStats.push({
             country,
             total_prayers: val.total,
-            unique_prayers: val.unique.size
+            unique_prayers: unique
           });
         });
 

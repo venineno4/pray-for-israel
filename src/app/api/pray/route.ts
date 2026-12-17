@@ -6,6 +6,7 @@ import {
   normalizePrayerType,
   getRowExpiry,
   isMissingColumnError,
+  normalizeParticipantCount,
 } from '@/utils/livePrayers';
 
 // --- In-memory sliding window rate limiter (DDoS guard only) ---
@@ -77,6 +78,8 @@ export async function POST(req: NextRequest) {
     // Missing/unknown prayer_type → 'individual' (older clients keep working unchanged)
     const prayerType = normalizePrayerType(body.prayer_type);
     const durationMs = PRAYER_DURATION_MS_BY_TYPE[prayerType];
+    // Individual → always 1; group → clamped to 2..500 (default 2)
+    const participantCount = normalizeParticipantCount(prayerType, body.participant_count);
 
     // Basic validation
     if (!session_id || !user_id || !country) {
@@ -129,20 +132,21 @@ export async function POST(req: NextRequest) {
       real_country: real_country || '',
       is_active: true,
     };
-    const insertRow = (legacy: boolean) =>
+    // Tiered rows: full schema → without participant_count → legacy (DB not migrated yet,
+    // see supabase/migrations) — prayers are always accepted.
+    const typedRow = { ...baseRow, prayer_type: prayerType, expires_at: new Date(Date.now() + durationMs).toISOString() };
+    const rowVariants = [{ ...typedRow, participant_count: participantCount }, typedRow, baseRow];
+    let level = legacySchema ? rowVariants.length - 1 : 0;
+    const insertRow = (lvl: number) =>
       getSupabase()
         .from('prayers')
-        .insert([
-          legacy
-            ? baseRow
-            : { ...baseRow, prayer_type: prayerType, expires_at: new Date(Date.now() + durationMs).toISOString() },
-        ] as any);
+        .insert([rowVariants[lvl]] as any);
 
-    let { error } = await insertRow(legacySchema);
-    if (error && !legacySchema && isMissingColumnError(error)) {
-      // DB not migrated yet (see supabase/migrations) — keep accepting prayers the old way
-      console.warn('[Pray API] prayer_type/expires_at columns missing — legacy insert (10 min)');
-      ({ error } = await insertRow(true));
+    let { error } = await insertRow(level);
+    while (error && level < rowVariants.length - 1 && isMissingColumnError(error)) {
+      level += 1;
+      console.warn(`[Pray API] column missing — retrying insert with fallback row (level ${level})`);
+      ({ error } = await insertRow(level));
     }
 
     if (error) {
@@ -150,8 +154,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    console.log(`[Pray API] Prayer submitted from IP: ${clientIp}, user: ${user_id}, country: ${country}, type: ${prayerType}`);
-    return NextResponse.json({ success: true, prayer_type: prayerType });
+    console.log(`[Pray API] Prayer submitted from IP: ${clientIp}, user: ${user_id}, country: ${country}, type: ${prayerType}, participants: ${participantCount}`);
+    return NextResponse.json({ success: true, prayer_type: prayerType, participant_count: participantCount });
 
   } catch (err) {
     console.error('[Pray API] Internal error:', err);

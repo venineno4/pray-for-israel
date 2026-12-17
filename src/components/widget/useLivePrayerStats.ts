@@ -20,7 +20,8 @@ import {
  * counter:
  *   - table `prayers`, `is_active = true`, not yet expired
  *     (10 min individual / 30 min group, timestamp based)
- *   - every live prayer counts +1 (group prayers exactly like individual ones)
+ *   - every live prayer counts with its people: SUM(participant_count)
+ *     (individual = 1, group = the size entered; old / NULL rows = 1)
  *   - Palestine rows are excluded from the live feed
  *   - refreshed on every Supabase realtime change + every 30s
  */
@@ -38,7 +39,7 @@ export interface LivePrayerStats {
   strongCountries: string[];
   refresh: () => Promise<void>;
   /** Instantly reflect a just-started prayer before the server round-trip completes */
-  applyOptimistic: (country: string, prayerType?: PrayerType) => void;
+  applyOptimistic: (country: string, prayerType?: PrayerType, participants?: number) => void;
 }
 
 export function useLivePrayerStats(): LivePrayerStats {
@@ -59,10 +60,14 @@ export function useLivePrayerStats(): LivePrayerStats {
     setCountries(live.countries);
   }, []);
 
-  const applyOptimistic = useCallback((country: string, prayerType: PrayerType = "individual") => {
-    setCount((c) => (c ?? 0) + 1);
-    setCountries((list) => addOptimisticPrayer(list, country, prayerType));
-  }, []);
+  const applyOptimistic = useCallback(
+    (country: string, prayerType: PrayerType = "individual", participants = 1) => {
+      const people = Math.max(1, participants);
+      setCount((c) => (c ?? 0) + people);
+      setCountries((list) => addOptimisticPrayer(list, country, prayerType, people));
+    },
+    []
+  );
 
   useEffect(() => {
     refresh();

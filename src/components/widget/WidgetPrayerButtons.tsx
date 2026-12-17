@@ -2,11 +2,12 @@
 
 import { motion } from "framer-motion";
 import { PRAYER_DURATION_MIN, type PrayerType } from "@/utils/livePrayers";
+import ClickHandIcon from "@/components/ClickHandIcon";
 
 /**
  * The two widget CTAs side by side (shared by /widget and /widget-wide):
- *   - left  (gold):            individual prayer, 10 min  → "PRAY • 10m"
- *   - right (navy + gold ring): group prayer, 30 min      → "GROUP • 30m"
+ *   - left  (gold):            individual prayer, 10 min  → [hand] "I PRAY • 10m"
+ *   - right (navy + gold ring): group prayer, 30 min      → [hand] "WE PRAY • 30m"
  * Same colour coding as the main site's two circles. While one prayer runs, it
  * shows the countdown (tap to stop) and the other button is dimmed/disabled.
  * Sizing lives in widget.css (`.pfw-cta-row`), scaled from the widget unit.
@@ -50,8 +51,8 @@ export default function WidgetPrayerButtons({ isActive, activeType, remaining, o
                 thisActive
                   ? `Praying, ${remaining} left – tap to stop`
                   : isGroup
-                    ? `Group prayer, ${minutes} minutes`
-                    : `Click and pray, ${minutes} minutes`
+                    ? `We pray (group), ${minutes} minutes`
+                    : `I pray, ${minutes} minutes`
               }
               title={thisActive ? "Tap to stop praying" : otherActive ? "Another prayer is running" : undefined}
             >
@@ -62,7 +63,8 @@ export default function WidgetPrayerButtons({ isActive, activeType, remaining, o
                 </>
               ) : (
                 <>
-                  {isGroup ? "GROUP" : "PRAY"}
+                  <ClickHandIcon className="pfw-cta-icon" />
+                  {isGroup ? "WE PRAY" : "I PRAY"}
                   <span className="pfw-cta-sep">•</span>
                   <span className="pfw-cta-min">{minutes}m</span>
                 </>

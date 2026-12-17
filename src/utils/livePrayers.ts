@@ -42,6 +42,26 @@ export interface LivePrayerRow {
   started_at?: string | null;
   prayer_type?: string | null;
   expires_at?: string | null;
+  participant_count?: number | null;
+}
+
+/** Group size limits (individual prayers are always 1 person). */
+export const MIN_GROUP_PARTICIPANTS = 2;
+export const MAX_PARTICIPANTS = 500;
+
+/** Number of people a prayer row represents — old / NULL / invalid rows count as 1. */
+export function getRowParticipants(row: Pick<LivePrayerRow, "participant_count">): number {
+  const n = Number(row.participant_count);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_PARTICIPANTS, Math.floor(n));
+}
+
+/** Server/client validation: individual → 1, group → clamp to [2, 500] (default 2). */
+export function normalizeParticipantCount(type: PrayerType, value: unknown): number {
+  if (type !== "group") return 1;
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return MIN_GROUP_PARTICIPANTS;
+  return Math.min(MAX_PARTICIPANTS, Math.max(MIN_GROUP_PARTICIPANTS, n));
 }
 
 /** Expiry timestamp (ms) of a prayer row — `expires_at`, else `started_at + duration`. */
@@ -57,13 +77,14 @@ export function getRowExpiry(row: LivePrayerRow): number {
 
 export interface LiveCountryStat {
   country: string;
-  /** Number of live prayers (individual + group, each +1) */
+  /** Number of people currently praying: SUM(participant_count) — individual = 1, group = its size */
   count: number;
   /** True if at least one live group prayer runs in this country */
   has_group: boolean;
 }
 
 export interface LiveAggregate {
+  /** SUM(participant_count) of all live prayers */
   total: number;
   /** Sorted by count (desc) */
   countries: LiveCountryStat[];
@@ -86,26 +107,32 @@ export function aggregateLivePrayers(rows: LivePrayerRow[], now = Date.now()): L
     if (isExcludedCountry(row.country)) continue;
     if (getRowExpiry(row) <= now) continue;
     const country = row.country as string;
+    const people = getRowParticipants(row);
     const entry = map.get(country) || { country, count: 0, has_group: false };
-    entry.count += 1;
+    entry.count += people;
     if (normalizePrayerType(row.prayer_type) === "group") entry.has_group = true;
     map.set(country, entry);
-    total += 1;
+    total += people;
   }
   const countries = Array.from(map.values()).sort((a, b) => b.count - a.count);
   return { total, countries };
 }
 
-// --- Backward compatibility with a database that has not been migrated yet ---
-// If the `prayer_type` / `expires_at` columns don't exist, fall back to the legacy
-// query (every row is treated as a 10-minute individual prayer).
-let legacySchema = false;
+// --- Backward compatibility with a database that has not been (fully) migrated ---
+// Tiered: full schema → without participant_count (everyone counts 1) → legacy
+// (no prayer_type / expires_at: every row is a 10-minute individual prayer).
+const LIVE_SELECTS = [
+  "country, started_at, prayer_type, expires_at, participant_count",
+  "country, started_at, prayer_type, expires_at",
+  "country, started_at",
+] as const;
+let liveSelectLevel = 0;
 
 export function isMissingColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
   if (error.code === "42703" || error.code === "PGRST204") return true;
   const msg = (error.message || "").toLowerCase();
-  return msg.includes("prayer_type") || msg.includes("expires_at");
+  return msg.includes("prayer_type") || msg.includes("expires_at") || msg.includes("participant_count");
 }
 
 /**
@@ -116,38 +143,45 @@ export async function fetchLivePrayers(
   client: SupabaseClient,
   opts: { country?: string } = {}
 ): Promise<LiveAggregate | null> {
-  const run = (legacy: boolean) => {
+  const run = (level: number) => {
+    const legacy = level >= LIVE_SELECTS.length - 1;
     const since = new Date(
       Date.now() - (legacy ? PRAYER_DURATION_MS.individual : MAX_PRAYER_DURATION_MS)
     ).toISOString();
     let query = client
       .from("prayers")
-      .select(legacy ? "country, started_at" : "country, started_at, prayer_type, expires_at")
+      .select(LIVE_SELECTS[level])
       .gte("started_at", since)
       .eq("is_active", true);
     if (opts.country) query = query.eq("country", opts.country);
     return query;
   };
 
-  let { data, error } = await run(legacySchema);
-  if (error && !legacySchema && isMissingColumnError(error)) {
-    console.warn("[livePrayers] prayer_type/expires_at columns missing — using legacy 10-minute query");
-    legacySchema = true;
-    ({ data, error } = await run(true));
+  let { data, error } = await run(liveSelectLevel);
+  while (error && liveSelectLevel < LIVE_SELECTS.length - 1 && isMissingColumnError(error)) {
+    liveSelectLevel += 1;
+    console.warn(`[livePrayers] column missing — falling back to: ${LIVE_SELECTS[liveSelectLevel]}`);
+    ({ data, error } = await run(liveSelectLevel));
   }
   if (error || !data) return null;
   return aggregateLivePrayers(data as unknown as LivePrayerRow[]);
 }
 
 /** Optimistically add a just-started prayer to an aggregate. */
-export function addOptimisticPrayer(agg: LiveCountryStat[], country: string, type: PrayerType): LiveCountryStat[] {
+export function addOptimisticPrayer(
+  agg: LiveCountryStat[],
+  country: string,
+  type: PrayerType,
+  participants = 1
+): LiveCountryStat[] {
+  const people = Math.max(1, participants);
   let found = false;
   const next = agg.map((s) => {
     if (s.country !== country) return s;
     found = true;
-    return { ...s, count: s.count + 1, has_group: s.has_group || type === "group" };
+    return { ...s, count: s.count + people, has_group: s.has_group || type === "group" };
   });
-  if (!found) next.unshift({ country, count: 1, has_group: type === "group" });
+  if (!found) next.unshift({ country, count: people, has_group: type === "group" });
   return next.sort((a, b) => b.count - a.count);
 }
 
