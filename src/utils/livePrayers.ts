@@ -113,7 +113,7 @@ export function isStrongLight(stat: Pick<LiveCountryStat, "count" | "has_group">
 
 function isExcludedCountry(country: string | null | undefined): boolean {
   // Palestine rows are excluded from the live feed (unchanged rule)
-  return !country || country.toLowerCase().includes("palestine") || country === "PS";
+  return !!country && (country.toLowerCase().includes("palestine") || country === "PS");
 }
 
 export function aggregateLivePrayers(rows: LivePrayerRow[], now = Date.now()): LiveAggregate {
@@ -122,13 +122,15 @@ export function aggregateLivePrayers(rows: LivePrayerRow[], now = Date.now()): L
   for (const row of rows) {
     if (isExcludedCountry(row.country)) continue;
     if (getRowExpiry(row) <= now) continue;
-    const country = row.country as string;
     const people = getRowParticipants(row);
+    total += people;
+    // Unknown country (server couldn't resolve the IP) → counts in the global total only
+    if (!row.country) continue;
+    const country = row.country;
     const entry = map.get(country) || { country, count: 0, has_group: false };
     entry.count += people;
     if (normalizePrayerType(row.prayer_type) === "group") entry.has_group = true;
     map.set(country, entry);
-    total += people;
   }
   const countries = Array.from(map.values()).sort((a, b) => b.count - a.count);
   return { total, countries };
@@ -151,7 +153,7 @@ export function isMissingColumnError(error: { code?: string; message?: string } 
   // missing column — never fall back to an insert without prayer_type for those.
   if (error.code) return false;
   const msg = (error.message || "").toLowerCase();
-  return msg.includes("prayer_type") || msg.includes("expires_at") || msg.includes("participant_count");
+  return msg.includes("prayer_type") || msg.includes("expires_at") || msg.includes("participant_count") || msg.includes("ip_hash");
 }
 
 /**
@@ -189,11 +191,12 @@ export async function fetchLivePrayers(
 /** Optimistically add a just-started prayer to an aggregate. */
 export function addOptimisticPrayer(
   agg: LiveCountryStat[],
-  country: string,
+  country: string | null,
   type: PrayerType,
   participants = 1
 ): LiveCountryStat[] {
   const people = Math.max(1, participants);
+  if (!country) return agg; // unknown country: global total only
   let found = false;
   const next = agg.map((s) => {
     if (s.country !== country) return s;

@@ -7,8 +7,8 @@ import { GROUP_SIZE_OPTIONS, MIN_GROUP_PARTICIPANTS, formatGroupSize } from "@/u
 
 interface GroupSizeModalProps {
   isOpen: boolean;
-  /** Country already chosen in the previous step (shown for context) */
-  country: string;
+  /** Optional context (the country is resolved server-side, so usually not known yet) */
+  country?: string;
   onClose: () => void;
   onConfirm: (participants: number) => void;
 }
@@ -16,7 +16,7 @@ interface GroupSizeModalProps {
 /**
  * Second step of the WE PRAY (group, 30 min) flow on the main site:
  * "How many people are praying?" — pick 2…9 or "10+" (sent/stored as 10).
- * No free number entry, so nothing above 10 can be entered. Visually matches CountryModal.
+ * No free number entry, so nothing above 10 can be entered. Uses the site's modal style.
  */
 export default function GroupSizeModal({ isOpen, country, onClose, onConfirm }: GroupSizeModalProps) {
   const [selected, setSelected] = useState<number>(MIN_GROUP_PARTICIPANTS);
@@ -86,11 +86,9 @@ export default function GroupSizeModal({ isOpen, country, onClose, onConfirm }: 
                   </svg>
                 </button>
               </div>
-              {country && (
-                <p className="text-sm text-gray-500 mb-5">
-                  {getFlagForCountry(country)} {country} · WE PRAY · 30 min
-                </p>
-              )}
+              <p className="text-sm text-gray-500 mb-5">
+                {country ? `${getFlagForCountry(country)} ${country} · ` : ""}WE PRAY · 30 min
+              </p>
 
               <div role="radiogroup" aria-label="Number of people praying" className="grid grid-cols-5 gap-2">
                 {GROUP_SIZE_OPTIONS.map((n) => {
