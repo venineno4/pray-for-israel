@@ -7,8 +7,8 @@ import { GROUP_SIZE_OPTIONS, MIN_GROUP_PARTICIPANTS, formatGroupSize } from "@/u
 
 interface WidgetGroupSizePickerProps {
   isOpen: boolean;
-  /** Country chosen in the previous step (shown for context) */
-  country: string;
+  /** Optional context (the country is resolved server-side, so usually not known yet) */
+  country?: string;
   onClose: () => void;
   onSubmit: (participants: number) => void;
 }
@@ -17,8 +17,7 @@ interface WidgetGroupSizePickerProps {
  * Second step of the widget's WE PRAY (group, 30 min) flow:
  * "How many people are praying?" — pick 2…9 or "10+" (sent/stored as 10), default 2.
  * No free number entry, so nothing above 10 can be entered.
- * Uses the same frame as WidgetCountryPicker (covers the whole widget, never
- * renders outside it, no scrollbar in a 300×250 iframe).
+ * Covers the whole widget, never renders outside it, no scrollbar in a 300×250 iframe.
  */
 export default function WidgetGroupSizePicker({ isOpen, country, onClose, onSubmit }: WidgetGroupSizePickerProps) {
   const [selected, setSelected] = useState<number>(MIN_GROUP_PARTICIPANTS);
@@ -88,11 +87,9 @@ export default function WidgetGroupSizePicker({ isOpen, country, onClose, onSubm
               </button>
             </div>
 
-            {country && (
-              <p className="pfw-size-context">
-                {getFlagForCountry(country)} {country} · WE PRAY · 30m
-              </p>
-            )}
+            <p className="pfw-size-context">
+              {country ? `${getFlagForCountry(country)} ${country} · ` : ""}WE PRAY · 30m
+            </p>
 
             <div role="radiogroup" aria-label="Number of people praying" className="pfw-size-grid">
               {GROUP_SIZE_OPTIONS.map((n) => (

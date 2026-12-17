@@ -982,5 +982,50 @@ export const COUNTRY_CENTROIDS: Record<string, [number, number]> = {
   "DR Congo": [
     23.6395,
     -4.0383
+  ],
+  // Alias for the country-list name (server-side ISO-2 resolution)
+  "Cocos (Keeling) Islands": [
+    96.870956,
+    -12.164165
+  ],
+  "Saint Helena, Ascension and Tristan da Cunha": [
+    -10.030696,
+    -24.143474
+  ],
+  "South Georgia": [
+    -36.587909,
+    -54.429579
+  ],
+  "United States Virgin Islands": [
+    -64.896335,
+    18.335765
+  ],
+  "Åland Islands": [
+    19.9156,
+    60.1785
+  ],
+  "Caribbean Netherlands": [
+    -68.2624,
+    12.1784
+  ],
+  "Curaçao": [
+    -68.99,
+    12.1696
+  ],
+  "Saint Barthélemy": [
+    -62.8333,
+    17.9
+  ],
+  "Saint Martin": [
+    -63.0501,
+    18.0708
+  ],
+  "Sint Maarten": [
+    -63.0548,
+    18.0425
+  ],
+  "United States Minor Outlying Islands": [
+    166.647,
+    19.2823
   ]
 };

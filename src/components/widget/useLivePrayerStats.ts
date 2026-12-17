@@ -39,7 +39,7 @@ export interface LivePrayerStats {
   strongCountries: string[];
   refresh: () => Promise<void>;
   /** Instantly reflect a just-started prayer before the server round-trip completes */
-  applyOptimistic: (country: string, prayerType?: PrayerType, participants?: number) => void;
+  applyOptimistic: (country: string | null, prayerType?: PrayerType, participants?: number) => void;
 }
 
 export function useLivePrayerStats(): LivePrayerStats {
@@ -61,7 +61,7 @@ export function useLivePrayerStats(): LivePrayerStats {
   }, []);
 
   const applyOptimistic = useCallback(
-    (country: string, prayerType: PrayerType = "individual", participants = 1) => {
+    (country: string | null, prayerType: PrayerType = "individual", participants = 1) => {
       const people = Math.max(1, participants);
       setCount((c) => (c ?? 0) + people);
       setCountries((list) => addOptimisticPrayer(list, country, prayerType, people));

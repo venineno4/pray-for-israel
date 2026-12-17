@@ -29,7 +29,8 @@ import {
  *     `is_active = false` in Supabase
  *   - submission through the same `/api/pray` endpoint → same IP rate limiting
  *     and the same server-side concurrent-session validation (by `user_id`)
- *   - `real_country` resolved through the same `/api/geo` endpoint
+ *   - the country is resolved server-side by /api/pray from the IP (no picker); the
+ *     resolved name comes back in the response and is used for the local state
  *
  * Differences (iframe-specific only):
  *   - storage goes through `safeStorage` (localStorage → sessionStorage → memory),
@@ -63,21 +64,10 @@ function readActivePrayer(): ActivePrayer | null {
   return null;
 }
 
-// --- Visitor geo (same endpoint as the main site), fetched at most once per page ---
-let geoPromise: Promise<string> | null = null;
-export function fetchVisitorCountryCode(): Promise<string> {
-  if (!geoPromise) {
-    geoPromise = fetch("/api/geo")
-      .then((r) => (r.ok ? r.json() : { country: "" }))
-      .then((d) => (typeof d?.country === "string" ? d.country : ""))
-      .catch(() => "");
-  }
-  return geoPromise;
-}
-
 interface Options {
   /** Called right after the backend accepted the prayer */
-  onStarted?: (country: string, prayerType: PrayerType, participantCount: number) => void;
+  /** `country` is the server-resolved name, or null if the IP couldn't be located */
+  onStarted?: (country: string | null, prayerType: PrayerType, participantCount: number) => void;
   /** Called after the session ended (manually or by auto-close) */
   onStopped?: () => void;
 }
@@ -208,7 +198,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
   }, [adoptActivePrayer, stopPraying]);
 
   const startPraying = useCallback(
-    async (selectedCountry: string, type: PrayerType = "individual", participants = 1) => {
+    async (type: PrayerType = "individual", participants = 1) => {
       if (isSubmitting) return;
       setError(null);
 
@@ -227,17 +217,16 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
       const endsAt = Date.now() + PRAYER_DURATION_MS_BY_TYPE[prayerTypeToStart];
 
       // Optimistic UI, exactly like the main site
-      setCountry(selectedCountry);
+      // Country is unknown until /api/pray answers (resolved server-side from the IP)
+      setCountry("");
       setPrayerType(prayerTypeToStart);
       setIsActive(true);
       setUntil(endsAt);
       setIsSubmitting(true);
       safeStorage.setItem(
         ACTIVE_KEY,
-        JSON.stringify({ until: endsAt, sessionId, country: selectedCountry, type: prayerTypeToStart })
+        JSON.stringify({ until: endsAt, sessionId, country: "", type: prayerTypeToStart })
       );
-
-      const realCountry = await fetchVisitorCountryCode();
 
       try {
         const res = await fetch("/api/pray", {
@@ -246,8 +235,6 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
           body: JSON.stringify({
             session_id: sessionId,
             user_id: userIdRef.current,
-            country: selectedCountry,
-            real_country: realCountry,
             prayer_type: prayerTypeToStart,
             participant_count: participantCount,
           }),
@@ -272,14 +259,22 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
           );
         }
 
+        const okData = await res.json().catch(() => ({}));
+        // Server-resolved country (null if the IP couldn't be located)
+        const resolvedCountry: string | null = typeof okData?.country === "string" && okData.country ? okData.country : null;
+        setCountry(resolvedCountry ?? "");
+        safeStorage.setItem(
+          ACTIVE_KEY,
+          JSON.stringify({ until: endsAt, sessionId, country: resolvedCountry ?? "", type: prayerTypeToStart })
+        );
+
         // Group prayer started → 30-min device cooldown (kept even if stopped early)
         if (prayerTypeToStart === "group") {
-          const okData = await res.json().catch(() => ({}));
           writeGroupCooldownUntil(safeStorage, parseCooldownUntil(okData?.cooldown_until) ?? Date.now() + GROUP_COOLDOWN_MS);
         }
 
         scheduleAutoClose(endsAt, sessionId);
-        onStartedRef.current?.(selectedCountry, prayerTypeToStart, participantCount);
+        onStartedRef.current?.(resolvedCountry, prayerTypeToStart, participantCount);
       } catch (err: any) {
         console.error("[Widget] Failed to start praying:", err);
         setIsActive(false);

@@ -117,11 +117,13 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
           }
         }
 
-        // Filter out Palestine from the historical data
+        // Filter out Palestine from the historical data. Rows with an unknown country
+        // (server-side IP lookup failed) stay in the global totals but not in the country list.
         allData = allData.filter((row: any) => 
-          row.country && 
-          !row.country.toLowerCase().includes("palestine") && 
-          row.country !== "PS"
+          !row.country || (
+            !row.country.toLowerCase().includes("palestine") && 
+            row.country !== "PS"
+          )
         );
 
         // Global Aggregation
@@ -146,6 +148,7 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
         const countryMap = new Map<string, { total: number, unique: Map<string, number> }>();
         
         allData.forEach(row => {
+          if (!row.country) return;
           if (!countryMap.has(row.country)) {
             countryMap.set(row.country, { total: 0, unique: new Map() });
           }

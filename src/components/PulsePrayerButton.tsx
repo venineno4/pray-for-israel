@@ -3,7 +3,6 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { sendGAEvent } from "@next/third-parties/google";
 import { useState, useEffect, useRef } from "react";
-import CountryModal from "./CountryModal";
 import GroupSizeModal from "./GroupSizeModal";
 import ClickHandIcon from "./ClickHandIcon";
 import { supabase } from "@/utils/supabaseClient";
@@ -52,10 +51,8 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
   const [activeType, setActiveType] = useState<PrayerType>("individual");
   const [until, setUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  // WE PRAY second step: group size, asked right after the country is known
+  // WE PRAY: group size step (the country is resolved server-side from the IP)
   const [isSizeOpen, setIsSizeOpen] = useState(false);
-  const [pendingCountry, setPendingCountry] = useState("");
   // Short, polite notice (e.g. group cooldown) shown under the buttons for a few seconds
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -73,8 +70,6 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const sessionIdRef = useRef("");
-  // Which button opened the country modal — that prayer type starts after the country is picked
-  const pendingTypeRef = useRef<PrayerType>("individual");
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -213,39 +208,28 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
           return;
         }
       }
-      pendingTypeRef.current = type;
-      setIsModalOpen(true);
+      // No country picker any more: the server resolves the country from the IP.
+      // WE PRAY → group size step; I PRAY → starts immediately (one click).
+      if (type === "group") {
+        setIsSizeOpen(true);
+      } else {
+        startPrayer("individual", 1);
+      }
     } else if (type === activeType) {
       await stopPraying();
     }
   };
 
-  /**
-   * Single entry point once the country is known (picked in CountryModal — or any
-   * future saved-country shortcut): WE PRAY always asks for the group size first,
-   * I PRAY starts immediately with 1 person.
-   */
-  const beginPrayer = (country: string) => {
-    setIsModalOpen(false);
-    if (pendingTypeRef.current === "group") {
-      setPendingCountry(country);
-      setIsSizeOpen(true);
-      return;
-    }
-    startPrayer(country, "individual", 1);
-  };
-
-  const handleCountrySelect = (country: string) => beginPrayer(country);
-
   const handleGroupSizeConfirm = (participants: number) => {
     setIsSizeOpen(false);
-    if (pendingCountry) startPrayer(pendingCountry, "group", participants);
+    startPrayer("group", participants);
   };
 
-  const startPrayer = async (country: string, prayerType: PrayerType, participantsInput: number) => {
+  const startPrayer = async (prayerType: PrayerType, participantsInput: number) => {
     const participantCount = normalizeParticipantCount(prayerType, participantsInput);
-    setSelectedCountry(country);
-    setIsModalOpen(false);
+    // Country is unknown until /api/pray answers (resolved server-side from the IP)
+    let country = "";
+    setSelectedCountry("");
     setIsActive(true);
     setActiveType(prayerType);
     
@@ -278,8 +262,6 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
         body: JSON.stringify({
           session_id: sessionIdRef.current || sessionId,
           user_id: userId,
-          country: country,
-          real_country: realCountry,
           prayer_type: prayerType,
           participant_count: participantCount,
         }),
@@ -295,21 +277,33 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
             const cdUntil = serverUntil ?? Date.now() + GROUP_COOLDOWN_MS;
             writeGroupCooldownUntil(localStorage, cdUntil);
             showNotice(groupCooldownMessage(cdUntil));
+          } else if (errData.code === "ip_rate_limit" && errData.error) {
+            showNotice(errData.error);
           }
         }
         throw new Error(errData.error || 'Prayer submission failed');
       }
 
+      const okData = await prayRes.json().catch(() => ({}));
+      // Country resolved by the server (null when the IP couldn't be located)
+      country = typeof okData?.country === "string" ? okData.country : "";
+      setSelectedCountry(country);
+      try {
+        const stored = JSON.parse(localStorage.getItem(ACTIVE_KEY) || "null");
+        if (stored && stored.sessionId === (sessionIdRef.current || sessionId)) {
+          localStorage.setItem(ACTIVE_KEY, JSON.stringify({ ...stored, country }));
+        }
+      } catch (_) {}
+
       // Group prayer started → 30-min device cooldown (kept even if the prayer is stopped early)
       if (prayerType === "group") {
-        const okData = await prayRes.json().catch(() => ({}));
         writeGroupCooldownUntil(localStorage, parseCooldownUntil(okData?.cooldown_until) ?? Date.now() + GROUP_COOLDOWN_MS);
       }
         
       // Fire accurate GA4 & Meta events now that the user actually started praying
       try {
         sendGAEvent('event', 'prayer_successfully_started', {
-          country: country,
+          country: country || 'unknown',
           launch_mode: isPwaStandalone() ? 'pwa' : 'browser',
           prayer_type: prayerType,
           prayer_duration: PRAYER_DURATION_MIN[prayerType],
@@ -510,7 +504,7 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
 
       {/* Share Section */}
       <AnimatePresence>
-        {isActive && selectedCountry && (
+        {isActive && (
           <motion.div 
             initial={{ opacity: 0, y: 10, height: 0 }}
             animate={{ opacity: 1, y: 0, height: 'auto' }}
@@ -520,7 +514,7 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
             <h4 className="text-gray-500 font-semibold text-xs whitespace-nowrap">Invite someone to pray</h4>
             <div className="flex items-center space-x-2">
               <a
-                href={`https://wa.me/?text=${encodeURIComponent("I just joined the global prayer for Israel from " + selectedCountry + "! \uD83D\uDE4F\uD83D\uDD4E\uD83C\uDF0D Join us live: https://prayforisrael.live")}`}
+                href={`https://wa.me/?text=${encodeURIComponent("I just joined the global prayer for Israel" + (selectedCountry ? " from " + selectedCountry : "") + "! \uD83D\uDE4F\uD83D\uDD4E\uD83C\uDF0D Join us live: https://prayforisrael.live")}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center justify-center w-8 h-8 bg-[#25D366] hover:bg-[#128C7E] text-white rounded-full transition-colors shadow"
@@ -546,15 +540,8 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
         )}
       </AnimatePresence>
 
-      <CountryModal 
-        isOpen={isModalOpen} 
-        onClose={() => setIsModalOpen(false)} 
-        onSelect={handleCountrySelect} 
-      />
-
       <GroupSizeModal
         isOpen={isSizeOpen}
-        country={pendingCountry}
         onClose={() => setIsSizeOpen(false)}
         onConfirm={handleGroupSizeConfirm}
       />
