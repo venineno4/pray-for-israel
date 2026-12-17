@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/utils/supabaseClient";
 import { safeStorage, randomId } from "./safeStorage";
+import {
+  PRAYER_DURATION_MS as PRAYER_DURATION_MS_BY_TYPE,
+  normalizePrayerType,
+  type PrayerType,
+} from "@/utils/livePrayers";
 
 /**
  * Prayer session logic for the embeddable widget.
@@ -10,8 +15,10 @@ import { safeStorage, randomId } from "./safeStorage";
  * Mirrors the main site's `PulsePrayerButton` behaviour 1:1 (which itself is
  * left untouched):
  *   - persistent anonymous `pfi_user_id`
- *   - active session stored under `pfi_active_prayer` ({ until, sessionId, country })
- *   - 10-minute session with auto-close, then `is_active = false` in Supabase
+ *   - active session stored under `pfi_active_prayer` ({ until, sessionId, country, type })
+ *     (entries without `type` are treated as individual)
+ *   - 10-minute individual / 30-minute group session with auto-close, then
+ *     `is_active = false` in Supabase
  *   - submission through the same `/api/pray` endpoint → same IP rate limiting
  *     and the same server-side concurrent-session validation (by `user_id`)
  *   - `real_country` resolved through the same `/api/geo` endpoint
@@ -23,7 +30,8 @@ import { safeStorage, randomId } from "./safeStorage";
  *     suppressed in iframes and is disruptive on a host page)
  */
 
-export const PRAYER_DURATION_MS = 10 * 60 * 1000;
+/** Individual prayer duration (group: PRAYER_DURATION_MS_BY_TYPE.group = 30 min) */
+export const PRAYER_DURATION_MS = PRAYER_DURATION_MS_BY_TYPE.individual;
 const USER_KEY = "pfi_user_id";
 const ACTIVE_KEY = "pfi_active_prayer";
 
@@ -31,6 +39,7 @@ interface ActivePrayer {
   until: number;
   sessionId: string;
   country: string;
+  type?: PrayerType;
 }
 
 function readActivePrayer(): ActivePrayer | null {
@@ -60,7 +69,7 @@ export function fetchVisitorCountryCode(): Promise<string> {
 
 interface Options {
   /** Called right after the backend accepted the prayer */
-  onStarted?: (country: string) => void;
+  onStarted?: (country: string, prayerType: PrayerType) => void;
   /** Called after the session ended (manually or by auto-close) */
   onStopped?: () => void;
 }
@@ -70,6 +79,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [country, setCountry] = useState("");
   const [until, setUntil] = useState<number | null>(null);
+  const [prayerType, setPrayerType] = useState<PrayerType>("individual");
   const [error, setError] = useState<string | null>(null);
 
   const userIdRef = useRef("");
@@ -124,6 +134,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
       setIsActive(true);
       setCountry(p.country);
       setUntil(p.until);
+      setPrayerType(normalizePrayerType(p.type));
       sessionIdRef.current = p.sessionId;
       scheduleAutoClose(p.until, p.sessionId);
     },
@@ -164,14 +175,30 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
     };
     window.addEventListener("storage", handleStorage);
 
+    // Timers are throttled/paused while the screen is locked or the iframe is
+    // offscreen: re-check the timestamp-based expiry when visible again.
+    const handleVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      const raw = safeStorage.getItem(ACTIVE_KEY);
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as ActivePrayer;
+        if (data.until <= Date.now()) stopPraying(true, data.sessionId);
+      } catch {
+        /* ignore */
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisible);
+
     return () => {
       clearTimer();
       window.removeEventListener("storage", handleStorage);
+      document.removeEventListener("visibilitychange", handleVisible);
     };
-  }, [adoptActivePrayer]);
+  }, [adoptActivePrayer, stopPraying]);
 
   const startPraying = useCallback(
-    async (selectedCountry: string) => {
+    async (selectedCountry: string, type: PrayerType = "individual") => {
       if (isSubmitting) return;
       setError(null);
 
@@ -184,16 +211,18 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
 
       const sessionId = sessionIdRef.current || randomId();
       sessionIdRef.current = sessionId;
-      const endsAt = Date.now() + PRAYER_DURATION_MS;
+      const prayerTypeToStart = normalizePrayerType(type);
+      const endsAt = Date.now() + PRAYER_DURATION_MS_BY_TYPE[prayerTypeToStart];
 
       // Optimistic UI, exactly like the main site
       setCountry(selectedCountry);
+      setPrayerType(prayerTypeToStart);
       setIsActive(true);
       setUntil(endsAt);
       setIsSubmitting(true);
       safeStorage.setItem(
         ACTIVE_KEY,
-        JSON.stringify({ until: endsAt, sessionId, country: selectedCountry })
+        JSON.stringify({ until: endsAt, sessionId, country: selectedCountry, type: prayerTypeToStart })
       );
 
       const realCountry = await fetchVisitorCountryCode();
@@ -207,6 +236,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
             user_id: userIdRef.current,
             country: selectedCountry,
             real_country: realCountry,
+            prayer_type: prayerTypeToStart,
           }),
         });
 
@@ -221,7 +251,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
         }
 
         scheduleAutoClose(endsAt, sessionId);
-        onStartedRef.current?.(selectedCountry);
+        onStartedRef.current?.(selectedCountry, prayerTypeToStart);
       } catch (err: any) {
         console.error("[Widget] Failed to start praying:", err);
         setIsActive(false);
@@ -242,6 +272,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
     isSubmitting,
     country,
     until,
+    prayerType,
     error,
     clearError,
     startPraying,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PRAYER_DURATION_MIN, type PrayerType } from "@/utils/livePrayers";
 
 /**
  * GA4 + placement helpers for the embeddable widgets (/widget, /widget-wide).
@@ -120,16 +121,22 @@ function initGaOnDemand(gaId: string, variant: WidgetVariant): (...args: unknown
 
 /**
  * Called only after /api/pray succeeded: lazily initialises GA4 and sends the same
- * event the main site sends (`prayer_successfully_started` with `country`), plus
- * `widget_placement`. No-op if no GA ID is configured.
+ * event the main site sends (`prayer_successfully_started` with `country`,
+ * `prayer_type`, `prayer_duration`), plus `widget_placement`. No-op if no GA ID is configured.
  */
-export function trackWidgetPrayer(variant: WidgetVariant, country: string): void {
+export function trackWidgetPrayer(
+  variant: WidgetVariant,
+  country: string,
+  prayerType: PrayerType = "individual"
+): void {
   if (typeof window === "undefined" || !GA_ID) return;
   try {
     const gtag = initGaOnDemand(GA_ID, variant);
     gtag("event", "prayer_successfully_started", {
       country,
       widget_placement: getWidgetPlacement(variant),
+      prayer_type: prayerType,
+      prayer_duration: PRAYER_DURATION_MIN[prayerType],
     });
   } catch {
     /* analytics must never break the widget */

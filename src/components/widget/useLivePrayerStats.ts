@@ -1,23 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/utils/supabaseClient";
+import {
+  addOptimisticPrayer,
+  fetchLivePrayers,
+  isStrongLight,
+  type LiveCountryStat,
+  type PrayerType,
+} from "@/utils/livePrayers";
 
 /**
  * Live "CURRENTLY PRAYING" stats for the widget.
  *
- * IMPORTANT: This intentionally mirrors the exact query + filtering used by the
- * main site's `LiveDashboard` ("All Countries (Live)" view), so the widget's
- * "LIVE WATCHMEN ON MAP" number is always identical to the main site's
- * "Prayer Statistics → CURRENTLY PRAYING" counter:
- *   - table `prayers`, `is_active = true`, `started_at` within the last 10 minutes
+ * IMPORTANT: This uses the exact same query + aggregation as the main site's
+ * `LiveDashboard` ("All Countries (Live)" view) — the shared `fetchLivePrayers`
+ * in `src/utils/livePrayers.ts` — so the widget's "LIVE WATCHMEN ON MAP" number
+ * is always identical to the main site's "Prayer Statistics → CURRENTLY PRAYING"
+ * counter:
+ *   - table `prayers`, `is_active = true`, not yet expired
+ *     (10 min individual / 30 min group, timestamp based)
+ *   - every live prayer counts +1 (group prayers exactly like individual ones)
  *   - Palestine rows are excluded from the live feed
  *   - refreshed on every Supabase realtime change + every 30s
- *
- * `LiveDashboard` itself is deliberately left untouched (zero-regression rule).
  */
 
-const LIVE_WINDOW_MS = 10 * 60 * 1000;
 const REFRESH_INTERVAL_MS = 30_000;
 
 export interface LivePrayerStats {
@@ -25,53 +32,36 @@ export interface LivePrayerStats {
   count: number | null;
   /** Countries with at least one active prayer, sorted by count (desc) */
   activeCountries: string[];
+  /** Per-country live count + whether a group prayer runs there */
+  countries: LiveCountryStat[];
+  /** Level-2 map light: 2+ prayers or any group prayer */
+  strongCountries: string[];
   refresh: () => Promise<void>;
   /** Instantly reflect a just-started prayer before the server round-trip completes */
-  applyOptimistic: (country: string) => void;
+  applyOptimistic: (country: string, prayerType?: PrayerType) => void;
 }
 
 export function useLivePrayerStats(): LivePrayerStats {
   const [count, setCount] = useState<number | null>(null);
-  const [activeCountries, setActiveCountries] = useState<string[]>([]);
+  const [countries, setCountries] = useState<LiveCountryStat[]>([]);
   const requestSeq = useRef(0);
 
   const refresh = useCallback(async () => {
     const seq = ++requestSeq.current;
-    const tenMinsAgo = new Date(Date.now() - LIVE_WINDOW_MS).toISOString();
 
-    const { data, error } = await supabase
-      .from("prayers")
-      .select("country")
-      .gte("started_at", tenMinsAgo)
-      .eq("is_active", true);
+    const live = await fetchLivePrayers(supabase);
 
     // Ignore out-of-order responses (an older request finishing after a newer one)
     if (seq !== requestSeq.current) return;
-    if (error || !data) return;
+    if (!live) return;
 
-    const filtered = data.filter(
-      (row: any) =>
-        row.country &&
-        !row.country.toLowerCase().includes("palestine") &&
-        row.country !== "PS"
-    );
-
-    const breakdown = filtered.reduce((acc: Record<string, number>, row: any) => {
-      acc[row.country] = (acc[row.country] || 0) + 1;
-      return acc;
-    }, {});
-
-    setCount(filtered.length);
-    setActiveCountries(
-      Object.entries(breakdown)
-        .sort((a, b) => b[1] - a[1])
-        .map(([country]) => country)
-    );
+    setCount(live.total);
+    setCountries(live.countries);
   }, []);
 
-  const applyOptimistic = useCallback((country: string) => {
+  const applyOptimistic = useCallback((country: string, prayerType: PrayerType = "individual") => {
     setCount((c) => (c ?? 0) + 1);
-    setActiveCountries((list) => (list.includes(country) ? list : [country, ...list]));
+    setCountries((list) => addOptimisticPrayer(list, country, prayerType));
   }, []);
 
   useEffect(() => {
@@ -100,5 +90,11 @@ export function useLivePrayerStats(): LivePrayerStats {
     };
   }, [refresh]);
 
-  return { count, activeCountries, refresh, applyOptimistic };
+  const activeCountries = useMemo(() => countries.map((c) => c.country), [countries]);
+  const strongCountries = useMemo(
+    () => countries.filter(isStrongLight).map((c) => c.country),
+    [countries]
+  );
+
+  return { count, activeCountries, countries, strongCountries, refresh, applyOptimistic };
 }

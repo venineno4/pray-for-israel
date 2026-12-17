@@ -66,3 +66,17 @@
   width: 100% !important;
   height: 100% !important;
 }
+
+/* ── Two CTAs: keep them readable when the wide widget is embedded in a narrow
+   (mobile) frame, where 1u gets very small. At 728–780px wide the calc() values
+   win, so desktop sizing is identical to the 300×250 widget. */
+.pfww-root .pfw-cta-row .pfw-cta {
+  padding: max(5px, calc(var(--u) * 2.2)) max(11px, calc(var(--u) * 4.4));
+  font-size: max(10px, calc(var(--u) * 3.7));
+}
+.pfww-root .pfw-cta-row {
+  gap: max(8px, calc(var(--u) * 2.6));
+}
+.pfww-root .pfw-cta-caption {
+  font-size: max(8.5px, calc(var(--u) * 2.6));
+}

@@ -2,13 +2,15 @@
 
 // Must stay the FIRST import: patches blocked iframe storage before Supabase loads.
 import "./storageShim";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import nextDynamic from "next/dynamic";
 import { AnimatePresence, motion } from "framer-motion";
 import { useLivePrayerStats } from "./useLivePrayerStats";
 import { useWidgetPrayerSession } from "./useWidgetPrayerSession";
 import WidgetCountryPicker from "./WidgetCountryPicker";
+import WidgetPrayerButtons from "./WidgetPrayerButtons";
 import { trackWidgetPrayer, useMainSiteUrl } from "./widgetTracking";
+import { PRAYER_DURATION_MS, formatRemaining, type PrayerType } from "@/utils/livePrayers";
 
 // Same map component as the main site (unchanged), so both maps look and
 // light up identically from the same realtime data.
@@ -22,26 +24,22 @@ const LiveMap = nextDynamic(() => import("@/components/LiveMap"), {
 // background and the CTA area are intentionally NOT links.
 const VARIANT = "sidebar" as const;
 
-function formatRemaining(ms: number) {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
 export default function PrayerWidget() {
   const stats = useLivePrayerStats();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const MAIN_SITE_URL = useMainSiteUrl(VARIANT);
+  // Which button (10m / 30m) opened the country picker — that prayer starts after the pick
+  const pendingTypeRef = useRef<PrayerType>("individual");
 
   const session = useWidgetPrayerSession({
-    onStarted: (country) => {
-      // Counter bumps instantly; then resync with the DB (also triggered by realtime)
-      stats.applyOptimistic(country);
+    onStarted: (country, prayerType) => {
+      // Counter bumps instantly (+1 for group and individual alike); then resync with the DB
+      stats.applyOptimistic(country, prayerType);
       stats.refresh();
-      // Same GA4 event as the main site (+ widget_placement); runs only after /api/pray succeeded
-      trackWidgetPrayer(VARIANT, country);
+      // Same GA4 event as the main site (+ widget_placement, prayer_type, prayer_duration);
+      // runs only after /api/pray succeeded
+      trackWidgetPrayer(VARIANT, country, prayerType);
     },
     onStopped: () => {
       stats.refresh();
@@ -64,12 +62,13 @@ export default function PrayerWidget() {
     return () => clearTimeout(t);
   }, [error, clearError]);
 
-  const handleMainButton = () => {
+  const handleButton = (type: PrayerType) => {
     if (session.isSubmitting) return;
     if (session.isActive) {
-      session.stopPraying();
+      if (type === session.prayerType) session.stopPraying();
     } else {
       clearError();
+      pendingTypeRef.current = type;
       setPickerOpen(true);
     }
   };
@@ -77,7 +76,7 @@ export default function PrayerWidget() {
   const handleCountrySubmit = useCallback(
     (country: string) => {
       setPickerOpen(false);
-      session.startPraying(country);
+      session.startPraying(country, pendingTypeRef.current);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.startPraying]
@@ -87,7 +86,9 @@ export default function PrayerWidget() {
 
   const count = stats.count;
   const noun = count === 1 ? "WATCHMAN" : "WATCHMEN";
-  const remaining = session.until ? formatRemaining(session.until - now) : "10:00";
+  const remaining = session.until
+    ? formatRemaining(session.until - now)
+    : formatRemaining(PRAYER_DURATION_MS[session.prayerType]);
 
   return (
     <div className="pfw-root">
@@ -113,7 +114,7 @@ export default function PrayerWidget() {
       {/* ── Live map + controls ────────────────────────────── */}
       <div className="pfw-stage">
         <div className="pfw-map" aria-hidden="true">
-          <LiveMap activeCountries={stats.activeCountries} />
+          <LiveMap activeCountries={stats.activeCountries} strongCountries={stats.strongCountries} />
         </div>
 
         {/* Top bar: live badge (left) + discreet site link (right) — both open the main site */}
@@ -154,29 +155,17 @@ export default function PrayerWidget() {
             )}
           </AnimatePresence>
 
-          <div className="pfw-cta-anchor">
-            {session.isActive && (
-              <>
-                <span className="pfw-ripple pfw-ripple-gold" aria-hidden="true" />
-                <span className="pfw-ripple pfw-ripple-blue" aria-hidden="true" />
-              </>
-            )}
-            <motion.button
-              type="button"
-              onClick={handleMainButton}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              className={`pfw-cta ${session.isActive ? "is-active" : ""}`}
-              aria-label={session.isActive ? "Praying – tap to stop" : "Click and pray"}
-              title={session.isActive ? "Tap to stop praying" : undefined}
-            >
-              {session.isActive ? "Praying..." : "CLICK & PRAY"}
-            </motion.button>
-          </div>
+          <WidgetPrayerButtons
+            isActive={session.isActive}
+            activeType={session.prayerType}
+            remaining={remaining}
+            onPress={handleButton}
+          />
 
           {session.isActive && (
             <p className="pfw-cta-caption">
-              {session.country ? `Joined from ${session.country} · ` : ""}Auto-close in {remaining}
+              {session.country ? `Joined from ${session.country} · ` : ""}
+              {session.prayerType === "group" ? "Group prayer · " : ""}Auto-close in {remaining}
             </p>
           )}
         </div>

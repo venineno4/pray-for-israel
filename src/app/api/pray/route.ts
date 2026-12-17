@@ -1,5 +1,12 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import {
+  PRAYER_DURATION_MS as PRAYER_DURATION_MS_BY_TYPE,
+  MAX_PRAYER_DURATION_MS,
+  normalizePrayerType,
+  getRowExpiry,
+  isMissingColumnError,
+} from '@/utils/livePrayers';
 
 // --- In-memory sliding window rate limiter (DDoS guard only) ---
 // Relaxed threshold: allows large crowds on shared Wi-Fi (e.g., church networks).
@@ -7,8 +14,9 @@ const MAX_REQUESTS = 60;
 const WINDOW_MS = 10_000; // 10 seconds
 const ipLog = new Map<string, number[]>();
 
-// Prayer session duration in milliseconds (must match frontend: 10 minutes)
-const PRAYER_DURATION_MS = 10 * 60 * 1000;
+// Individual prayer session duration in milliseconds (must match frontend: 10 minutes).
+// Group prayers last 30 minutes (see src/utils/livePrayers.ts).
+const PRAYER_DURATION_MS = PRAYER_DURATION_MS_BY_TYPE.individual;
 
 // Periodic cleanup to prevent memory leaks on long-running instances
 setInterval(() => {
@@ -66,6 +74,9 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const { session_id, user_id, country, real_country } = body;
+    // Missing/unknown prayer_type → 'individual' (older clients keep working unchanged)
+    const prayerType = normalizePrayerType(body.prayer_type);
+    const durationMs = PRAYER_DURATION_MS_BY_TYPE[prayerType];
 
     // Basic validation
     if (!session_id || !user_id || !country) {
@@ -76,18 +87,28 @@ export async function POST(req: NextRequest) {
     }
 
     // --- Time-based concurrent session check (primary bot defense) ---
-    // Only block if user_id has an ACTIVE session that STARTED within the last 10 minutes.
-    // Stale/expired sessions (older than 10 min) are ignored — they are "dead" tabs.
-    const tenMinsAgo = new Date(Date.now() - PRAYER_DURATION_MS).toISOString();
+    // Only block if user_id has an ACTIVE session that has NOT EXPIRED yet
+    // (10 min for individual, 30 min for group prayers).
+    // Stale/expired sessions are ignored — they are "dead" tabs.
+    const lookBack = new Date(Date.now() - MAX_PRAYER_DURATION_MS).toISOString();
+    const runCheck = (legacy: boolean) =>
+      getSupabase()
+        .from('prayers')
+        .select(legacy ? 'session_id, started_at' : 'session_id, started_at, prayer_type, expires_at')
+        .eq('user_id', user_id)
+        .eq('is_active', true)
+        .gte('started_at', legacy ? new Date(Date.now() - PRAYER_DURATION_MS).toISOString() : lookBack)
+        .limit(5);
 
-    const { data: activeSession, error: checkError } = await getSupabase()
-      .from('prayers')
-      .select('session_id')
-      .eq('user_id', user_id)
-      .eq('is_active', true)
-      .gte('started_at', tenMinsAgo)
-      .limit(1)
-      .maybeSingle();
+    let legacySchema = false;
+    let { data: userSessions, error: checkError } = await runCheck(false);
+    if (checkError && isMissingColumnError(checkError)) {
+      legacySchema = true;
+      ({ data: userSessions, error: checkError } = await runCheck(true));
+    }
+
+    const now = Date.now();
+    const activeSession = (userSessions as any[] | null)?.find((row) => getRowExpiry(row) > now);
 
     if (checkError) {
       console.error('[Pray API] Active session check error:', checkError);
@@ -101,23 +122,36 @@ export async function POST(req: NextRequest) {
     }
 
     // Insert into Supabase — accept country exactly as sent from frontend
-    const { data, error } = await getSupabase()
-      .from('prayers')
-      .insert([{
-        session_id,
-        user_id,
-        country,
-        real_country: real_country || '',
-        is_active: true,
-      }] as any);
+    const baseRow = {
+      session_id,
+      user_id,
+      country,
+      real_country: real_country || '',
+      is_active: true,
+    };
+    const insertRow = (legacy: boolean) =>
+      getSupabase()
+        .from('prayers')
+        .insert([
+          legacy
+            ? baseRow
+            : { ...baseRow, prayer_type: prayerType, expires_at: new Date(Date.now() + durationMs).toISOString() },
+        ] as any);
+
+    let { error } = await insertRow(legacySchema);
+    if (error && !legacySchema && isMissingColumnError(error)) {
+      // DB not migrated yet (see supabase/migrations) — keep accepting prayers the old way
+      console.warn('[Pray API] prayer_type/expires_at columns missing — legacy insert (10 min)');
+      ({ error } = await insertRow(true));
+    }
 
     if (error) {
       console.error('[Pray API] Supabase insert error:', error);
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    console.log(`[Pray API] Prayer submitted from IP: ${clientIp}, user: ${user_id}, country: ${country}`);
-    return NextResponse.json({ success: true });
+    console.log(`[Pray API] Prayer submitted from IP: ${clientIp}, user: ${user_id}, country: ${country}, type: ${prayerType}`);
+    return NextResponse.json({ success: true, prayer_type: prayerType });
 
   } catch (err) {
     console.error('[Pray API] Internal error:', err);

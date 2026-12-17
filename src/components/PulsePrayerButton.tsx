@@ -6,11 +6,41 @@ import { useState, useEffect, useRef } from "react";
 import CountryModal from "./CountryModal";
 import { supabase } from "@/utils/supabaseClient";
 import { isPwaStandalone } from "@/utils/pwaMode";
+import {
+  PRAYER_DURATION_MS,
+  PRAYER_DURATION_MIN,
+  formatRemaining,
+  normalizePrayerType,
+  type PrayerType,
+} from "@/utils/livePrayers";
 
+/**
+ * Main-site prayer buttons: two circles side by side.
+ *   - left  (gold):            individual prayer, 10 min ("Click & Pray")
+ *   - right (navy + gold ring): group prayer, 30 min ("Group & Pray")
+ *
+ * Active session persisted in localStorage `pfi_active_prayer`
+ * ({ until, sessionId, country, type }). Entries without `type` (written by the
+ * previous version) are treated as individual. Only one prayer per device at a time.
+ */
 
+const ACTIVE_KEY = "pfi_active_prayer";
+
+interface ActivePrayer {
+  until: number;
+  sessionId: string;
+  country: string;
+  type?: PrayerType;
+}
+
+const CIRCLE_SIZE =
+  "w-[128px] h-[128px] sm:w-36 sm:h-36 md:w-40 md:h-40 lg:w-36 lg:h-36 xl:w-40 xl:h-40";
 
 export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: string }) {
   const [isActive, setIsActive] = useState(false);
+  const [activeType, setActiveType] = useState<PrayerType>("individual");
+  const [until, setUntil] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [sessionId, setSessionId] = useState("");
   const [userId, setUserId] = useState("");
@@ -18,6 +48,8 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const sessionIdRef = useRef("");
+  // Which button opened the country modal — that prayer type starts after the country is picked
+  const pendingTypeRef = useRef<PrayerType>("individual");
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -25,12 +57,13 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
 
   const stopPraying = async (updateDb = true, targetSessionId?: string) => {
     setIsActive(false);
+    setUntil(null);
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
     
-    localStorage.removeItem("pfi_active_prayer");
+    localStorage.removeItem(ACTIVE_KEY);
     
     const idToStop = targetSessionId || sessionIdRef.current;
     
@@ -51,6 +84,17 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
     }
   };
 
+  const adoptActivePrayer = (data: ActivePrayer) => {
+    setIsActive(true);
+    setActiveType(normalizePrayerType(data.type));
+    setUntil(data.until);
+    setSelectedCountry(data.country);
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    timeoutRef.current = setTimeout(() => {
+      stopPraying(true, data.sessionId);
+    }, Math.max(0, data.until - Date.now()));
+  };
+
   useEffect(() => {
     let storedUserId = localStorage.getItem("pfi_user_id");
     if (!storedUserId) {
@@ -59,48 +103,37 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
     }
     setUserId(storedUserId);
 
-    const activePrayerStr = localStorage.getItem("pfi_active_prayer");
+    const activePrayerStr = localStorage.getItem(ACTIVE_KEY);
     let initialSessionId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
     
     if (activePrayerStr) {
       try {
-        const activePrayer = JSON.parse(activePrayerStr);
-        const now = Date.now();
-        if (activePrayer.until > now) {
-          setIsActive(true);
-          setSelectedCountry(activePrayer.country);
+        const activePrayer = JSON.parse(activePrayerStr) as ActivePrayer;
+        if (activePrayer.until > Date.now()) {
           initialSessionId = activePrayer.sessionId;
-          
-          const remaining = activePrayer.until - now;
-          timeoutRef.current = setTimeout(() => {
-            stopPraying(true, activePrayer.sessionId);
-          }, remaining);
+          adoptActivePrayer(activePrayer);
         } else {
-          localStorage.removeItem("pfi_active_prayer");
+          localStorage.removeItem(ACTIVE_KEY);
         }
       } catch (e) {
-        localStorage.removeItem("pfi_active_prayer");
+        localStorage.removeItem(ACTIVE_KEY);
       }
     }
     
     setSessionId(initialSessionId);
 
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === "pfi_active_prayer") {
+      if (e.key === ACTIVE_KEY) {
         if (!e.newValue) {
           setIsActive(false);
+          setUntil(null);
           if (timeoutRef.current) clearTimeout(timeoutRef.current);
         } else {
           try {
-            const data = JSON.parse(e.newValue);
+            const data = JSON.parse(e.newValue) as ActivePrayer;
             if (data.until > Date.now()) {
-              setIsActive(true);
-              setSelectedCountry(data.country);
               setSessionId(data.sessionId);
-              if (timeoutRef.current) clearTimeout(timeoutRef.current);
-              timeoutRef.current = setTimeout(() => {
-                stopPraying(true, data.sessionId);
-              }, data.until - Date.now());
+              adoptActivePrayer(data);
             }
           } catch (err) {}
         }
@@ -115,9 +148,28 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleButtonClick = async () => {
+  // Countdown tick while praying. Timers are throttled/paused while the screen is
+  // locked, so also re-check the (timestamp based) expiry when the page is visible again.
+  useEffect(() => {
+    if (!isActive || !until) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    const onVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      setNow(Date.now());
+      if (until <= Date.now()) stopPraying(true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, until]);
+
+  const handleButtonClick = async (type: PrayerType) => {
     if (!isActive) {
-      const activeStr = localStorage.getItem("pfi_active_prayer");
+      const activeStr = localStorage.getItem(ACTIVE_KEY);
       if (activeStr) {
         try {
           const parsed = JSON.parse(activeStr);
@@ -127,24 +179,29 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
           }
         } catch (e) {}
       }
+      pendingTypeRef.current = type;
       setIsModalOpen(true);
-    } else {
+    } else if (type === activeType) {
       await stopPraying();
     }
   };
 
   const handleCountrySelect = async (country: string) => {
+    const prayerType = pendingTypeRef.current;
     setSelectedCountry(country);
     setIsModalOpen(false);
     setIsActive(true);
+    setActiveType(prayerType);
     
-    const duration = 10 * 60 * 1000;
-    const until = Date.now() + duration;
+    const duration = PRAYER_DURATION_MS[prayerType];
+    const endsAt = Date.now() + duration;
+    setUntil(endsAt);
     
-    localStorage.setItem("pfi_active_prayer", JSON.stringify({
-      until,
+    localStorage.setItem(ACTIVE_KEY, JSON.stringify({
+      until: endsAt,
       sessionId: sessionIdRef.current || sessionId,
-      country
+      country,
+      type: prayerType,
     }));
 
     let realCountry = "";
@@ -167,6 +224,7 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
           user_id: userId,
           country: country,
           real_country: realCountry,
+          prayer_type: prayerType,
         }),
       });
 
@@ -180,7 +238,12 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
         
       // Fire accurate GA4 & Meta events now that the user actually started praying
       try {
-        sendGAEvent('event', 'prayer_successfully_started', { country: country, launch_mode: isPwaStandalone() ? 'pwa' : 'browser' });
+        sendGAEvent('event', 'prayer_successfully_started', {
+          country: country,
+          launch_mode: isPwaStandalone() ? 'pwa' : 'browser',
+          prayer_type: prayerType,
+          prayer_duration: PRAYER_DURATION_MIN[prayerType],
+        });
       } catch (_) {}
       try {
         const eventId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2) + Date.now().toString(36);
@@ -207,42 +270,86 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
       } catch (_) {}
         
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      const startedSessionId = sessionIdRef.current || sessionId;
       timeoutRef.current = setTimeout(() => {
-        stopPraying(true, sessionIdRef.current || sessionId);
-      }, duration);
+        stopPraying(true, startedSessionId);
+      }, Math.max(0, endsAt - Date.now()));
       
     } catch (err) {
       console.error("Failed to start praying:", err);
       setIsActive(false);
-      localStorage.removeItem("pfi_active_prayer");
+      setUntil(null);
+      localStorage.removeItem(ACTIVE_KEY);
     }
   };
 
-  const renderLabel = () => {
-    if (isActive) return <span className="text-sm md:text-xl tracking-wider">Praying...</span>;
-    
-    if (label.includes("&")) {
-      const parts = label.split("&");
-      return (
-        <div className="flex flex-col items-center justify-center leading-none">
-          <span className="text-base md:text-2xl font-black uppercase tracking-wider">{parts[0].trim()}</span>
-          <span className="text-sm md:text-xl font-serif italic opacity-80 my-0.5 md:my-1">&amp;</span>
-          <span className="text-base md:text-2xl font-black uppercase tracking-wider">{parts[1].trim()}</span>
-        </div>
-      );
-    }
-    return <span className="text-sm md:text-xl font-bold">{label}</span>;
+  const remainingLabel = until ? formatRemaining(until - now) : "";
+
+  const renderIdleLabel = (text: string, minutes: number, isGroup: boolean) => {
+    const parts = text.includes("&") ? text.split("&") : [text, ""];
+    return (
+      <div className="flex flex-col items-center justify-center leading-none">
+        <span className="text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-2xl font-black uppercase tracking-wider">{parts[0].trim()}</span>
+        {parts[1] !== "" && (
+          <>
+            <span className={`text-sm md:text-xl lg:text-lg xl:text-xl font-serif italic my-0.5 md:my-1 ${isGroup ? "text-primary-gold opacity-95" : "opacity-80"}`}>&amp;</span>
+            <span className="text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-2xl font-black uppercase tracking-wider">{parts[1].trim()}</span>
+          </>
+        )}
+        <span
+          className={`mt-1.5 md:mt-2 text-[10px] md:text-[11px] font-bold tracking-[0.2em] pl-[0.2em] ${
+            isGroup ? "text-primary-gold" : "opacity-70"
+          }`}
+        >
+          {minutes} MIN
+        </span>
+      </div>
+    );
   };
 
-  return (
-    <div className="flex flex-col items-center justify-center pt-1 pb-0 md:py-8">
-      <div className="relative flex items-center justify-center w-full min-h-[120px] md:min-h-[200px]">
+  const renderActiveLabel = () => (
+    <div className="flex flex-col items-center justify-center leading-none">
+      <span className="text-[11px] md:text-sm font-bold uppercase tracking-wider">Praying...</span>
+      <span className="mt-1 md:mt-1.5 text-2xl md:text-3xl font-black tabular-nums text-primary-gold" aria-live="off">
+        {remainingLabel}
+      </span>
+      <span className="mt-1 md:mt-1.5 inline-flex items-center gap-1 text-[9px] md:text-[10px] font-bold uppercase tracking-[0.15em] opacity-75">
+        <span className="inline-block w-1.5 h-1.5 md:w-2 md:h-2 bg-current rounded-[1px]" aria-hidden="true" />
+        Tap to stop
+      </span>
+    </div>
+  );
+
+  const renderCircle = (type: PrayerType) => {
+    const isGroup = type === "group";
+    const thisActive = isActive && activeType === type;
+    const otherActive = isActive && activeType !== type;
+    const minutes = PRAYER_DURATION_MIN[type];
+    const text = isGroup ? "Group & Pray" : label;
+
+    let styles: string;
+    if (thisActive) {
+      styles = isGroup
+        ? "bg-[radial-gradient(circle_at_50%_35%,#163f7a_0%,#0B2B5A_62%,#071d3d_100%)] text-primary-white border-4 border-primary-gold shadow-[0_0_48px_rgba(212,175,55,0.65)]"
+        : "bg-primary-deepBlue text-primary-white border-4 border-primary-gold shadow-[0_0_40px_rgba(212,175,55,0.4)]";
+    } else if (isGroup) {
+      styles = "bg-[radial-gradient(circle_at_50%_35%,#163f7a_0%,#0B2B5A_62%,#071d3d_100%)] text-primary-white border-[3px] border-primary-gold shadow-[0_0_32px_rgba(212,175,55,0.45),inset_0_0_18px_rgba(212,175,55,0.18)]";
+    } else {
+      styles = "bg-primary-gold text-primary-deepBlue shadow-[0_0_40px_rgba(212,175,55,0.4)]";
+    }
+
+    const ariaLabel = thisActive
+      ? `${isGroup ? "Group" : "Individual"} prayer running, ${remainingLabel} left – tap to stop`
+      : `${isGroup ? "Group prayer" : "Click and pray"}, ${minutes} minutes`;
+
+    return (
+      <div className={`relative flex items-center justify-center shrink-0 ${CIRCLE_SIZE}`}>
         {/* Outer Ripple / Pulse Effect */}
-        {isActive && (
+        {thisActive && (
           <motion.div
-            className="absolute rounded-full bg-primary-gold opacity-20 pointer-events-none w-24 h-24 md:w-40 md:h-40"
+            className={`absolute inset-0 rounded-full bg-primary-gold opacity-20 pointer-events-none`}
             initial={{ scale: 1, opacity: 0.5 }}
-            animate={{ scale: 2.2, opacity: 0 }}
+            animate={{ scale: 1.45, opacity: 0 }}
             transition={{
               duration: 2.5,
               repeat: Infinity,
@@ -252,11 +359,11 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
         )}
         
         {/* Second Ripple / Pulse Effect */}
-        {isActive && (
+        {thisActive && (
           <motion.div
-            className="absolute rounded-full bg-primary-deepBlue opacity-10 pointer-events-none w-24 h-24 md:w-40 md:h-40"
+            className={`absolute inset-0 rounded-full bg-primary-deepBlue opacity-10 pointer-events-none`}
             initial={{ scale: 1, opacity: 0.5 }}
-            animate={{ scale: 1.6, opacity: 0 }}
+            animate={{ scale: 1.25, opacity: 0 }}
             transition={{
               duration: 2.5,
               repeat: Infinity,
@@ -266,35 +373,45 @@ export default function PulsePrayerButton({ label = "Click & Pray" }: { label?: 
           />
         )}
 
-        {/* The Main Button */}
         <motion.button
-          onClick={handleButtonClick}
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
+          type="button"
+          onClick={() => handleButtonClick(type)}
+          disabled={otherActive}
+          whileHover={otherActive ? undefined : { scale: 1.05 }}
+          whileTap={otherActive ? undefined : { scale: 0.95 }}
+          aria-label={ariaLabel}
+          title={thisActive ? "Tap to stop praying" : otherActive ? "Another prayer is running" : undefined}
           className={`
-            relative z-10 flex items-center justify-center w-24 h-24 md:w-40 md:h-40 rounded-full 
-            shadow-[0_0_40px_rgba(212,175,55,0.4)] transition-colors duration-500
-            ${isActive 
-              ? 'bg-primary-deepBlue text-primary-white border-4 border-primary-gold' 
-              : 'bg-primary-gold text-primary-deepBlue'
-            }
+            relative z-10 flex items-center justify-center w-full h-full rounded-full
+            transition-[background-color,color,border-color,opacity,filter] duration-500
+            ${styles}
+            ${otherActive ? "opacity-35 saturate-50 cursor-not-allowed" : ""}
           `}
         >
-          {renderLabel()}
+          {thisActive ? renderActiveLabel() : renderIdleLabel(text, minutes, isGroup)}
         </motion.button>
       </div>
-      <div className="flex flex-col items-center mt-0 md:mt-4 text-center max-w-[400px]">
+    );
+  };
+
+  return (
+    <div className="flex flex-col items-center justify-center pt-1 pb-0 md:py-8 w-full">
+      <div className="relative flex flex-row items-center justify-center gap-4 sm:gap-8 lg:gap-6 xl:gap-8 w-full min-h-[140px] md:min-h-[200px]">
+        {renderCircle("individual")}
+        {renderCircle("group")}
+      </div>
+      <div className="flex flex-col items-center mt-1 md:mt-4 text-center max-w-[400px]">
         {isActive ? (
           <>
             <p className="text-lg md:text-2xl font-bold text-primary-deepBlue leading-[1.2] tracking-tight">
               You are joined with believers worldwide.
             </p>
             <p className="mt-1 md:mt-2 text-sm md:text-base font-medium text-gray-500 opacity-80">
-              (Auto-close in 10m)
+              {activeType === "group" ? "Group prayer" : "Individual prayer"} · Auto-close in <span className="tabular-nums">{remainingLabel || `${PRAYER_DURATION_MIN[activeType]}m`}</span>
             </p>
           </>
         ) : (
-          <p className="text-lg md:text-2xl font-bold text-primary-deepBlue leading-[1.2] tracking-tight">
+          <p className="text-[length:clamp(13px,3.9vw,18px)] whitespace-nowrap md:whitespace-normal md:text-2xl font-bold text-primary-deepBlue leading-[1.2] tracking-tight">
             Tap to light up your country on the map.
           </p>
         )}

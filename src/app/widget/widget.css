@@ -299,6 +299,76 @@
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+
+/* ── Two CTAs side by side: individual (gold, 10m) + group (navy/gold, 30m) ──
+   Sized so both fit on one row inside a 300px frame (≈ 2 × 105px + gap) without
+   touching the map height (same pill height as the former single CTA). */
+.pfw-cta-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 2.6);
+  max-width: 100%;
+  padding: 0 calc(var(--u) * 2.4);
+  pointer-events: none;
+}
+.pfw-cta-row .pfw-cta-anchor {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.pfw-cta-row .pfw-cta {
+  padding: calc(var(--u) * 2.2) calc(var(--u) * 4.4);
+  font-size: calc(var(--u) * 3.7);
+  letter-spacing: 0.06em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.pfw-cta-sep {
+  display: inline-block;
+  margin: 0 0.32em;
+  opacity: 0.55;
+  font-weight: 700;
+}
+.pfw-cta-min {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  opacity: 0.8;
+}
+.pfw-cta-time {
+  font-weight: 900;
+  color: var(--pfw-gold);
+}
+.pfw-cta.pfw-cta-group {
+  background: radial-gradient(circle at 50% 30%, #163f7a 0%, var(--pfw-navy) 72%);
+  color: #ffffff;
+  border-color: var(--pfw-gold);
+  box-shadow: 0 0 calc(var(--u) * 6) rgba(212, 175, 55, 0.55),
+    inset 0 0 calc(var(--u) * 2.4) rgba(212, 175, 55, 0.22),
+    0 calc(var(--u) * 1) calc(var(--u) * 3) rgba(11, 43, 90, 0.25);
+}
+.pfw-cta.pfw-cta-group .pfw-cta-min {
+  color: var(--pfw-gold);
+  opacity: 1;
+}
+.pfw-cta.pfw-cta-group.is-active {
+  box-shadow: 0 0 calc(var(--u) * 9) rgba(212, 175, 55, 0.75),
+    0 calc(var(--u) * 1) calc(var(--u) * 3) rgba(11, 43, 90, 0.25);
+}
+.pfw-cta.is-dimmed {
+  opacity: 0.4;
+  filter: saturate(0.5);
+  cursor: not-allowed;
+}
+.pfw-cta-row .pfw-ripple-gold {
+  animation-name: pfw-ripple-row;
+}
+.pfw-cta-row .pfw-ripple-blue {
+  animation-name: pfw-ripple-row;
+}
 .pfw-toast {
   max-width: 90%;
   padding: calc(var(--u) * 1.2) calc(var(--u) * 2.6);
@@ -477,9 +547,22 @@
     opacity: 0;
   }
 }
+/* Narrower horizontal spread so a ripple never washes over the neighbouring pill */
+@keyframes pfw-ripple-row {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  100% {
+    transform: scale(1.18, 1.9);
+    opacity: 0;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .pfw-badge-dot-ping,
-  .pfw-ripple {
+  .pfw-ripple,
+  .pfw-cta-row .pfw-ripple-gold,
+  .pfw-cta-row .pfw-ripple-blue {
     animation: none;
   }
 }
