@@ -1,4 +1,5 @@
 import React from 'react';
+import Image from 'next/image';
 import DailyAlertsBanner from '@/components/DailyAlertsBanner';
 
 export default function InformationalSection() {
@@ -51,6 +52,24 @@ export default function InformationalSection() {
           Subscribe
         </a>
       </div>
+
+      {/* 4. Article Banner (below Subscribe, above the "By All Israel News" footer) */}
+      <a
+        href="https://allisraelnews.com/tens-of-thousands-from-189-countries-join-pray-for-israel-live-in-just-10-weeks"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="block w-full max-w-[460px] mx-auto rounded-xl overflow-hidden shadow-md hover:shadow-xl hover:-translate-y-0.5 hover:opacity-95 transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-gold focus-visible:ring-offset-2"
+      >
+        <Image
+          src="/pray-for-israel-live-banner.png"
+          alt="Pray for Israel Live – Building the largest visible prayer chain in history. Find out how."
+          width={1374}
+          height={1145}
+          sizes="(max-width: 500px) 100vw, 460px"
+          quality={90}
+          className="block w-full h-auto"
+        />
+      </a>
     </div>
   );
 }
