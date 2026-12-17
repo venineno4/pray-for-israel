@@ -9,9 +9,34 @@ const geoUrl = "https://unpkg.com/world-atlas@2.0.2/countries-110m.json";
 
 interface LiveMapProps {
   activeCountries: string[];
+  /**
+   * Level-2 ("stronger / group") light: subset of `activeCountries` with 2+ live
+   * prayers or at least one live group prayer. Optional — without it every active
+   * country keeps the original (level-1) look.
+   */
+  strongCountries?: string[];
 }
 
-const LiveMap = ({ activeCountries }: LiveMapProps) => {
+// Map geography names (world-atlas 110m) → country picker names
+const GEO_TO_PICKER: Record<string, string> = {
+  "United States of America": "United States",
+  "S. Sudan": "South Sudan",
+  "Congo": "Republic of the Congo",
+  "Dem. Rep. Congo": "DR Congo",
+  "Côte d'Ivoire": "Ivory Coast",
+  "eSwatini": "Eswatini",
+  "Macedonia": "North Macedonia",
+  "W. Sahara": "Western Sahara",
+  "Fr. S. Antarctic Lands": "French Southern and Antarctic Lands",
+  "Eq. Guinea": "Equatorial Guinea",
+  "Central African Rep.": "Central African Republic",
+  "Dominican Rep.": "Dominican Republic",
+  "Bosnia and Herz.": "Bosnia and Herzegovina",
+  "Solomon Is.": "Solomon Islands",
+  "Falkland Is.": "Falkland Islands",
+};
+
+const LiveMap = ({ activeCountries, strongCountries = [] }: LiveMapProps) => {
   const [pulse, setPulse] = useState(false);
 
   useEffect(() => {
@@ -43,6 +68,13 @@ const LiveMap = ({ activeCountries }: LiveMapProps) => {
     return false;
   };
 
+  const isCountryStrong = (geoName: string) => {
+    if (strongCountries.length === 0) return false;
+    if (strongCountries.includes(geoName)) return true;
+    const alias = GEO_TO_PICKER[geoName];
+    return !!alias && strongCountries.includes(alias);
+  };
+
   return (
     <div className="w-full h-full flex items-center justify-center">
       <ComposableMap
@@ -63,6 +95,19 @@ const LiveMap = ({ activeCountries }: LiveMapProps) => {
             <stop offset="50%" stopColor="#FF9100" stopOpacity="0.8" />
             <stop offset="100%" stopColor="#FF9100" stopOpacity="0" />
           </radialGradient>
+          {/* Level 2: warmer, more intense gold halo */}
+          <filter id="goldGlowStrong" x="-80%" y="-80%" width="260%" height="260%">
+            <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#FFE14D" floodOpacity="1" />
+            <feDropShadow dx="0" dy="0" stdDeviation="9" floodColor="#FFC107" floodOpacity="0.95" />
+            <feDropShadow dx="0" dy="0" stdDeviation="18" floodColor="#FF9800" floodOpacity="0.75" />
+          </filter>
+          <radialGradient id="pinprickGlowStrong" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
+            <stop offset="22%" stopColor="#FFF6C2" stopOpacity="1" />
+            <stop offset="45%" stopColor="#FFC93C" stopOpacity="0.95" />
+            <stop offset="75%" stopColor="#FF9800" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#FF9800" stopOpacity="0" />
+          </radialGradient>
         </defs>
         <Geographies geography={geoUrl}>
           {({ geographies }) => (
@@ -70,10 +115,16 @@ const LiveMap = ({ activeCountries }: LiveMapProps) => {
               {geographies.map((geo) => {
                 const geoName = geo.properties.name;
                 const isMatch = isCountryActive(geoName);
+                const isStrong = isMatch && isCountryStrong(geoName);
                 
-                const activeFill = pulse ? "#FFFFFF" : "#FFF59D";
-                const activeStroke = pulse ? "#FFFFFF" : "#FFEA00";
-                const activeStrokeWidth = pulse ? 2 : 1;
+                const activeFill = isStrong
+                  ? (pulse ? "#FFFDF2" : "#FFE082")
+                  : (pulse ? "#FFFFFF" : "#FFF59D");
+                const activeStroke = isStrong
+                  ? (pulse ? "#FFFFFF" : "#FFC107")
+                  : (pulse ? "#FFFFFF" : "#FFEA00");
+                const activeStrokeWidth = isStrong ? (pulse ? 2.5 : 1.5) : (pulse ? 2 : 1);
+                const activeFilter = isStrong ? "url(#goldGlowStrong)" : "url(#yellowGlow)";
                 
                 return (
                   <Geography
@@ -82,9 +133,9 @@ const LiveMap = ({ activeCountries }: LiveMapProps) => {
                     fill={isMatch ? activeFill : "#1e3a5f"}
                     stroke={isMatch ? activeStroke : "#0B2B5A"}
                     strokeWidth={isMatch ? activeStrokeWidth : 0.5}
-                    filter={isMatch ? "url(#yellowGlow)" : "none"}
+                    filter={isMatch ? activeFilter : "none"}
                     style={{
-                      default: { outline: "none", filter: isMatch ? "url(#yellowGlow)" : "none", transition: "all 0.8s ease-in-out" },
+                      default: { outline: "none", filter: isMatch ? activeFilter : "none", transition: "all 0.8s ease-in-out" },
                       hover: { fill: isMatch ? activeFill : "#2a4d7d", outline: "none", transition: "all 250ms" },
                       pressed: { outline: "none" },
                     }}
@@ -128,6 +179,31 @@ const LiveMap = ({ activeCountries }: LiveMapProps) => {
                 }
                 
                 if (!centroid) return null;
+
+                if (strongCountries.includes(country)) {
+                  // Level 2: stronger halo, brighter core + slowly pulsing concentric beacon rings
+                  return (
+                    <Marker key={`marker-${country}`} coordinates={centroid}>
+                      {[0, 1.6].map((delay) => (
+                        <circle
+                          key={delay}
+                          r={8}
+                          fill="none"
+                          stroke="#FFD54F"
+                          strokeWidth={2.5}
+                          opacity={0}
+                          style={{ pointerEvents: "none" }}
+                        >
+                          <animate attributeName="r" values="8;34" dur="3.2s" begin={`${delay}s`} repeatCount="indefinite" />
+                          <animate attributeName="opacity" values="0.95;0" dur="3.2s" begin={`${delay}s`} repeatCount="indefinite" />
+                          <animate attributeName="stroke-width" values="3;1" dur="3.2s" begin={`${delay}s`} repeatCount="indefinite" />
+                        </circle>
+                      ))}
+                      <circle r={24} fill="url(#pinprickGlowStrong)" />
+                      <circle r={6.5} fill="#FFFFFF" stroke="#FFE082" strokeWidth={1.5} />
+                    </Marker>
+                  );
+                }
                 
                 return (
                   <Marker key={`marker-${country}`} coordinates={centroid}>

@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { supabase } from "@/utils/supabaseClient";
 import { getFlagForCountry, COUNTRIES } from "@/utils/countries";
+import { fetchLivePrayers, isStrongLight, type LiveCountryStat } from "@/utils/livePrayers";
 import dynamic from "next/dynamic";
 const LiveMap = dynamic(() => import("./LiveMap"), { ssr: false, loading: () => <div className="w-full h-full flex items-center justify-center text-gray-400">Loading map...</div> });
 // import NotificationReminder from "./NotificationReminder";
@@ -21,7 +22,7 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
   // Live Section State
   const [activeCount, setActiveCount] = useState(initialCount);
   const [selectedCountry, setSelectedCountry] = useState("All");
-  const [liveBreakdown, setLiveBreakdown] = useState<{country: string, count: number}[]>([]);
+  const [liveBreakdown, setLiveBreakdown] = useState<LiveCountryStat[]>([]);
 
   // Historical Section State
   const [timeRange, setTimeRange] = useState<TimeRange>(24);
@@ -33,41 +34,15 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
   // Live Subscription Effect
   useEffect(() => {
     const fetchInitialCount = async () => {
-      // Only count prayers started within the last 10 minutes to avoid stuck sessions if tabs are closed
-      const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-
-      let query = supabase
-        .from("prayers")
-        .select("country")
-        .gte("started_at", tenMinsAgo)
-        .eq("is_active", true);
-
-      if (selectedCountry !== "All") {
-        query = query.eq("country", selectedCountry);
-      }
-
-      const { data, error } = await query;
-      if (!error && data) {
-        // Filter out Palestine from the live feed
-        const filteredData = data.filter((row: any) => 
-          row.country && 
-          !row.country.toLowerCase().includes("palestine") && 
-          row.country !== "PS"
-        );
-
-        setActiveCount(filteredData.length);
-
-        // Aggregate live breakdown
-        const breakdown = filteredData.reduce((acc: Record<string, number>, curr) => {
-          acc[curr.country] = (acc[curr.country] || 0) + 1;
-          return acc;
-        }, {});
-        
-        const sortedBreakdown = Object.entries(breakdown)
-          .map(([country, count]) => ({ country, count }))
-          .sort((a, b) => b.count - a.count);
-          
-        setLiveBreakdown(sortedBreakdown);
+      // Only count prayers that haven't expired yet (10 min individual / 30 min group,
+      // timestamp based) to avoid stuck sessions if tabs are closed.
+      // Every live prayer counts +1, group or individual. Palestine is filtered out.
+      const live = await fetchLivePrayers(supabase, {
+        country: selectedCountry !== "All" ? selectedCountry : undefined,
+      });
+      if (live) {
+        setActiveCount(live.total);
+        setLiveBreakdown(live.countries);
       }
     };
 
@@ -263,7 +238,27 @@ export default function LiveDashboard({ count: initialCount = 0 }: { count?: num
           {/* Main Live Map */}
           <div className="flex flex-col w-full order-1 lg:order-2">
             <div className="w-full flex items-center justify-center bg-blue-200 rounded-none md:rounded-xl overflow-hidden shadow-none md:shadow-inner">
-              <LiveMap activeCountries={liveBreakdown.map(i => i.country)} />
+              <LiveMap
+                activeCountries={liveBreakdown.map(i => i.country)}
+                strongCountries={liveBreakdown.filter(isStrongLight).map(i => i.country)}
+              />
+            </div>
+            {/* Light legend (level 1 vs level 2) */}
+            <div className="mt-1.5 md:mt-2 flex items-center justify-center gap-3 md:gap-5 px-2 text-[10px] md:text-[11px] leading-none text-gray-500 whitespace-nowrap" aria-label="Map legend">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="relative inline-flex h-2.5 w-2.5 items-center justify-center rounded-full bg-[radial-gradient(circle,#FFFFFF_0%,#FFF000_35%,#FF9100_70%,transparent_100%)]" aria-hidden="true">
+                  <span className="h-1 w-1 rounded-full bg-white" />
+                </span>
+                1 person praying
+              </span>
+              <span className="text-gray-300" aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="relative inline-flex h-3.5 w-3.5 items-center justify-center" aria-hidden="true">
+                  <span className="absolute inset-0 rounded-full border border-[#FFC107] motion-safe:animate-ping opacity-70" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[radial-gradient(circle,#FFFFFF_0%,#FFF6C2_30%,#FFC93C_60%,#FF9800_100%)] shadow-[0_0_6px_2px_rgba(255,193,7,0.7)]" />
+                </span>
+                2+ praying or group prayer
+              </span>
             </div>
             {/* 
             <div className="mt-2 flex justify-center lg:justify-start">
