@@ -9,6 +9,13 @@ import ClickHandIcon from "./ClickHandIcon";
 import { supabase } from "@/utils/supabaseClient";
 import { isPwaStandalone } from "@/utils/pwaMode";
 import {
+  GROUP_COOLDOWN_MS,
+  readGroupCooldownUntil,
+  writeGroupCooldownUntil,
+  parseCooldownUntil,
+  groupCooldownMessage,
+} from "@/utils/groupCooldown";
+import {
   PRAYER_DURATION_MS,
   PRAYER_DURATION_MIN,
   formatRemaining,
@@ -49,6 +56,17 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
   // WE PRAY second step: group size, asked right after the country is known
   const [isSizeOpen, setIsSizeOpen] = useState(false);
   const [pendingCountry, setPendingCountry] = useState("");
+  // Short, polite notice (e.g. group cooldown) shown under the buttons for a few seconds
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const showNotice = (text: string) => {
+    setNotice(text);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 5000);
+  };
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
   const [sessionId, setSessionId] = useState("");
   const [userId, setUserId] = useState("");
   const [selectedCountry, setSelectedCountry] = useState<string>("");
@@ -186,6 +204,15 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
           }
         } catch (e) {}
       }
+      // WE PRAY: one group prayer per device every 30 min (also after an early stop).
+      // While the cooldown runs, don't open the pickers — I PRAY stays fully usable.
+      if (type === "group") {
+        const cooldownUntil = readGroupCooldownUntil(localStorage);
+        if (cooldownUntil) {
+          showNotice(groupCooldownMessage(cooldownUntil));
+          return;
+        }
+      }
       pendingTypeRef.current = type;
       setIsModalOpen(true);
     } else if (type === activeType) {
@@ -262,8 +289,21 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
         const errData = await prayRes.json().catch(() => ({}));
         if (prayRes.status === 429) {
           console.warn('Rate limited:', errData.error);
+          // Group cooldown from the server: sync storage + show the same notice
+          const serverUntil = parseCooldownUntil(errData.cooldown_until);
+          if (prayerType === "group" && (errData.code === "group_cooldown" || serverUntil)) {
+            const cdUntil = serverUntil ?? Date.now() + GROUP_COOLDOWN_MS;
+            writeGroupCooldownUntil(localStorage, cdUntil);
+            showNotice(groupCooldownMessage(cdUntil));
+          }
         }
         throw new Error(errData.error || 'Prayer submission failed');
+      }
+
+      // Group prayer started → 30-min device cooldown (kept even if the prayer is stopped early)
+      if (prayerType === "group") {
+        const okData = await prayRes.json().catch(() => ({}));
+        writeGroupCooldownUntil(localStorage, parseCooldownUntil(okData?.cooldown_until) ?? Date.now() + GROUP_COOLDOWN_MS);
       }
         
       // Fire accurate GA4 & Meta events now that the user actually started praying
@@ -426,6 +466,24 @@ export default function PulsePrayerButton({ label = "I Pray" }: { label?: string
       <div className="relative flex flex-row items-center justify-center gap-4 sm:gap-8 lg:gap-6 xl:gap-8 w-full min-h-[140px] md:min-h-[200px]">
         {renderCircle("individual")}
         {renderCircle("group")}
+
+        {/* Polite notice (e.g. group cooldown) — overlays, so the layout never shifts */}
+        <AnimatePresence>
+          {notice && (
+            <motion.p
+              key="notice"
+              role="status"
+              aria-live="polite"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              style={{ x: "-50%" }}
+              className="absolute left-1/2 top-full z-30 mt-1 w-max max-w-[92vw] sm:max-w-[360px] rounded-xl border border-primary-gold/60 bg-white px-3 py-2 text-center text-xs md:text-sm font-semibold leading-snug text-primary-deepBlue shadow-lg"
+            >
+              {notice}
+            </motion.p>
+          )}
+        </AnimatePresence>
       </div>
       <div className="flex flex-col items-center mt-1 md:mt-4 text-center max-w-[400px]">
         {isActive ? (

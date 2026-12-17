@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { getFlagForCountry } from "@/utils/countries";
-import { MIN_GROUP_PARTICIPANTS, MAX_PARTICIPANTS } from "@/utils/livePrayers";
+import { GROUP_SIZE_OPTIONS, MIN_GROUP_PARTICIPANTS, formatGroupSize } from "@/utils/livePrayers";
 
 interface GroupSizeModalProps {
   isOpen: boolean;
@@ -13,24 +13,22 @@ interface GroupSizeModalProps {
   onConfirm: (participants: number) => void;
 }
 
-const clamp = (n: number) => Math.min(MAX_PARTICIPANTS, Math.max(MIN_GROUP_PARTICIPANTS, Math.floor(n)));
-
 /**
  * Second step of the WE PRAY (group, 30 min) flow on the main site:
- * "How many people are praying?" — number input (min 2, max 500, default 2).
- * Visually matches CountryModal.
+ * "How many people are praying?" — pick 2…9 or "10+" (sent/stored as 10).
+ * No free number entry, so nothing above 10 can be entered. Visually matches CountryModal.
  */
 export default function GroupSizeModal({ isOpen, country, onClose, onConfirm }: GroupSizeModalProps) {
-  const [value, setValue] = useState(String(MIN_GROUP_PARTICIPANTS));
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [selected, setSelected] = useState<number>(MIN_GROUP_PARTICIPANTS);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const submittedRef = useRef(false);
 
   // Reset + focus only when the modal opens
   useEffect(() => {
     if (!isOpen) return;
-    setValue(String(MIN_GROUP_PARTICIPANTS));
+    setSelected(MIN_GROUP_PARTICIPANTS);
     submittedRef.current = false;
-    const t = setTimeout(() => inputRef.current?.select(), 80);
+    const t = setTimeout(() => submitRef.current?.focus(), 80);
     return () => clearTimeout(t);
   }, [isOpen]);
 
@@ -44,18 +42,10 @@ export default function GroupSizeModal({ isOpen, country, onClose, onConfirm }: 
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
-  const parsed = Number(value);
-  const isValid = value.trim() !== "" && Number.isFinite(parsed) && parsed >= MIN_GROUP_PARTICIPANTS && parsed <= MAX_PARTICIPANTS;
-
-  const step = (delta: number) => {
-    const base = Number.isFinite(parsed) && value.trim() !== "" ? parsed : MIN_GROUP_PARTICIPANTS;
-    setValue(String(clamp(base + delta)));
-  };
-
   const submit = () => {
-    if (!isValid || submittedRef.current) return;
+    if (submittedRef.current) return;
     submittedRef.current = true;
-    onConfirm(clamp(parsed));
+    onConfirm(selected);
   };
 
   return (
@@ -102,46 +92,32 @@ export default function GroupSizeModal({ isOpen, country, onClose, onConfirm }: 
                 </p>
               )}
 
-              <div className="flex items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => step(-1)}
-                  disabled={Number.isFinite(parsed) && parsed <= MIN_GROUP_PARTICIPANTS}
-                  className="w-12 h-12 shrink-0 rounded-full border border-gray-200 text-2xl font-bold text-primary-deepBlue hover:bg-gray-50 disabled:opacity-30 transition-colors"
-                  aria-label="Fewer people"
-                >
-                  −
-                </button>
-                <input
-                  ref={inputRef}
-                  type="number"
-                  inputMode="numeric"
-                  min={MIN_GROUP_PARTICIPANTS}
-                  max={MAX_PARTICIPANTS}
-                  step={1}
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                  className="w-28 px-3 py-3 rounded-xl border border-gray-200 text-center text-3xl font-black text-primary-deepBlue tabular-nums focus:outline-none focus:ring-2 focus:ring-primary-gold focus:border-transparent transition-shadow"
-                  aria-label="Number of people praying"
-                />
-                <button
-                  type="button"
-                  onClick={() => step(1)}
-                  disabled={Number.isFinite(parsed) && parsed >= MAX_PARTICIPANTS}
-                  className="w-12 h-12 shrink-0 rounded-full border border-gray-200 text-2xl font-bold text-primary-deepBlue hover:bg-gray-50 disabled:opacity-30 transition-colors"
-                  aria-label="More people"
-                >
-                  +
-                </button>
+              <div role="radiogroup" aria-label="Number of people praying" className="grid grid-cols-5 gap-2">
+                {GROUP_SIZE_OPTIONS.map((n) => {
+                  const isSelected = selected === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => setSelected(n)}
+                      className={`h-12 rounded-xl text-lg font-black tabular-nums transition-colors ${
+                        isSelected
+                          ? "bg-primary-deepBlue text-primary-white border-2 border-primary-gold shadow-[0_0_12px_rgba(212,175,55,0.35)]"
+                          : "bg-white text-primary-deepBlue border border-gray-200 hover:bg-gray-50"
+                      }`}
+                    >
+                      {formatGroupSize(n)}
+                    </button>
+                  );
+                })}
               </div>
-              <p className={`mt-2 text-center text-xs ${isValid ? "text-gray-400" : "text-red-500"}`}>
-                {MIN_GROUP_PARTICIPANTS}–{MAX_PARTICIPANTS} people
-              </p>
 
               <button
+                ref={submitRef}
                 type="submit"
-                disabled={!isValid}
-                className="mt-5 w-full py-3 rounded-xl bg-primary-deepBlue text-primary-white font-bold tracking-wide border-2 border-primary-gold shadow-[0_0_18px_rgba(212,175,55,0.35)] hover:bg-blue-900 disabled:opacity-40 transition-colors"
+                className="mt-5 w-full py-3 rounded-xl bg-primary-deepBlue text-primary-white font-bold tracking-wide border-2 border-primary-gold shadow-[0_0_18px_rgba(212,175,55,0.35)] hover:bg-blue-900 transition-colors"
               >
                 Start praying together
               </button>

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { getFlagForCountry } from "@/utils/countries";
-import { MIN_GROUP_PARTICIPANTS, MAX_PARTICIPANTS } from "@/utils/livePrayers";
+import { GROUP_SIZE_OPTIONS, MIN_GROUP_PARTICIPANTS, formatGroupSize } from "@/utils/livePrayers";
 
 interface WidgetGroupSizePickerProps {
   isOpen: boolean;
@@ -13,25 +13,24 @@ interface WidgetGroupSizePickerProps {
   onSubmit: (participants: number) => void;
 }
 
-const clamp = (n: number) => Math.min(MAX_PARTICIPANTS, Math.max(MIN_GROUP_PARTICIPANTS, Math.floor(n)));
-
 /**
  * Second step of the widget's WE PRAY (group, 30 min) flow:
- * "How many people are praying?" (2–500, default 2).
+ * "How many people are praying?" — pick 2…9 or "10+" (sent/stored as 10), default 2.
+ * No free number entry, so nothing above 10 can be entered.
  * Uses the same frame as WidgetCountryPicker (covers the whole widget, never
  * renders outside it, no scrollbar in a 300×250 iframe).
  */
 export default function WidgetGroupSizePicker({ isOpen, country, onClose, onSubmit }: WidgetGroupSizePickerProps) {
-  const [value, setValue] = useState(String(MIN_GROUP_PARTICIPANTS));
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [selected, setSelected] = useState<number>(MIN_GROUP_PARTICIPANTS);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const submittedRef = useRef(false);
 
   // Reset + focus each time the step opens
   useEffect(() => {
     if (!isOpen) return;
-    setValue(String(MIN_GROUP_PARTICIPANTS));
+    setSelected(MIN_GROUP_PARTICIPANTS);
     submittedRef.current = false;
-    const t = setTimeout(() => inputRef.current?.select(), 60);
+    const t = setTimeout(() => submitRef.current?.focus({ preventScroll: true }), 60);
     return () => clearTimeout(t);
   }, [isOpen]);
 
@@ -45,18 +44,10 @@ export default function WidgetGroupSizePicker({ isOpen, country, onClose, onSubm
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
-  const parsed = Number(value);
-  const isValid = value.trim() !== "" && Number.isFinite(parsed) && parsed >= MIN_GROUP_PARTICIPANTS && parsed <= MAX_PARTICIPANTS;
-
-  const step = (delta: number) => {
-    const base = Number.isFinite(parsed) && value.trim() !== "" ? parsed : MIN_GROUP_PARTICIPANTS;
-    setValue(String(clamp(base + delta)));
-  };
-
   const submit = () => {
-    if (!isValid || submittedRef.current) return;
+    if (submittedRef.current) return;
     submittedRef.current = true;
-    onSubmit(clamp(parsed));
+    onSubmit(selected);
   };
 
   return (
@@ -103,40 +94,22 @@ export default function WidgetGroupSizePicker({ isOpen, country, onClose, onSubm
               </p>
             )}
 
-            <div className="pfw-size-row">
-              <button
-                type="button"
-                className="pfw-size-step"
-                onClick={() => step(-1)}
-                disabled={Number.isFinite(parsed) && parsed <= MIN_GROUP_PARTICIPANTS}
-                aria-label="Fewer people"
-              >
-                −
-              </button>
-              <input
-                ref={inputRef}
-                type="number"
-                inputMode="numeric"
-                min={MIN_GROUP_PARTICIPANTS}
-                max={MAX_PARTICIPANTS}
-                step={1}
-                className={`pfw-size-input ${isValid ? "" : "is-invalid"}`}
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-                aria-label={`Number of people praying (${MIN_GROUP_PARTICIPANTS}–${MAX_PARTICIPANTS})`}
-              />
-              <button
-                type="button"
-                className="pfw-size-step"
-                onClick={() => step(1)}
-                disabled={Number.isFinite(parsed) && parsed >= MAX_PARTICIPANTS}
-                aria-label="More people"
-              >
-                +
-              </button>
+            <div role="radiogroup" aria-label="Number of people praying" className="pfw-size-grid">
+              {GROUP_SIZE_OPTIONS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected === n}
+                  className={`pfw-size-chip ${selected === n ? "is-selected" : ""}`}
+                  onClick={() => setSelected(n)}
+                >
+                  {formatGroupSize(n)}
+                </button>
+              ))}
             </div>
 
-            <button type="submit" className="pfw-size-submit" disabled={!isValid}>
+            <button ref={submitRef} type="submit" className="pfw-size-submit">
               Start praying together
             </button>
           </motion.form>

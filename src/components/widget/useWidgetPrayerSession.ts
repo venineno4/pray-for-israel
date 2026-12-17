@@ -9,6 +9,13 @@ import {
   normalizeParticipantCount,
   type PrayerType,
 } from "@/utils/livePrayers";
+import {
+  GROUP_COOLDOWN_MS,
+  readGroupCooldownUntil,
+  writeGroupCooldownUntil,
+  parseCooldownUntil,
+  groupCooldownMessage,
+} from "@/utils/groupCooldown";
 
 /**
  * Prayer session logic for the embeddable widget.
@@ -82,6 +89,8 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
   const [until, setUntil] = useState<number | null>(null);
   const [prayerType, setPrayerType] = useState<PrayerType>("individual");
   const [error, setError] = useState<string | null>(null);
+  // "info" = polite notice (e.g. group cooldown), "error" = real failure
+  const [errorTone, setErrorTone] = useState<"error" | "info">("error");
 
   const userIdRef = useRef("");
   const sessionIdRef = useRef("");
@@ -213,7 +222,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
       const sessionId = sessionIdRef.current || randomId();
       sessionIdRef.current = sessionId;
       const prayerTypeToStart = normalizePrayerType(type);
-      // Individual → 1; group → 2..500
+      // Individual → 1; group → 2..10 ("10+" = 10)
       const participantCount = normalizeParticipantCount(prayerTypeToStart, participants);
       const endsAt = Date.now() + PRAYER_DURATION_MS_BY_TYPE[prayerTypeToStart];
 
@@ -246,12 +255,27 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
+          // Group cooldown from the server: sync storage, show the polite notice
+          const serverUntil = parseCooldownUntil(errData?.cooldown_until);
+          if (res.status === 429 && prayerTypeToStart === "group" && (errData?.code === "group_cooldown" || serverUntil)) {
+            const cdUntil = serverUntil ?? Date.now() + GROUP_COOLDOWN_MS;
+            writeGroupCooldownUntil(safeStorage, cdUntil);
+            const cooldownError = new Error(groupCooldownMessage(cdUntil)) as Error & { tone?: string };
+            cooldownError.tone = "info";
+            throw cooldownError;
+          }
           throw new Error(
             errData?.error ||
               (res.status === 429
                 ? "Too many requests. Please wait before praying again."
                 : "Something went wrong. Please try again.")
           );
+        }
+
+        // Group prayer started → 30-min device cooldown (kept even if stopped early)
+        if (prayerTypeToStart === "group") {
+          const okData = await res.json().catch(() => ({}));
+          writeGroupCooldownUntil(safeStorage, parseCooldownUntil(okData?.cooldown_until) ?? Date.now() + GROUP_COOLDOWN_MS);
         }
 
         scheduleAutoClose(endsAt, sessionId);
@@ -261,6 +285,7 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
         setIsActive(false);
         setUntil(null);
         safeStorage.removeItem(ACTIVE_KEY);
+        setErrorTone(err?.tone === "info" ? "info" : "error");
         setError(err?.message || "Something went wrong. Please try again.");
       } finally {
         setIsSubmitting(false);
@@ -271,6 +296,18 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
 
   const clearError = useCallback(() => setError(null), []);
 
+  /**
+   * WE PRAY pre-check: if the 30-min group cooldown is still running on this device,
+   * show the polite notice and return true (caller must NOT open the pickers).
+   */
+  const checkGroupCooldown = useCallback((): boolean => {
+    const cdUntil = readGroupCooldownUntil(safeStorage);
+    if (!cdUntil) return false;
+    setErrorTone("info");
+    setError(groupCooldownMessage(cdUntil));
+    return true;
+  }, []);
+
   return {
     isActive,
     isSubmitting,
@@ -278,7 +315,9 @@ export function useWidgetPrayerSession({ onStarted, onStopped }: Options = {}) {
     until,
     prayerType,
     error,
+    errorTone,
     clearError,
+    checkGroupCooldown,
     startPraying,
     stopPraying: () => stopPraying(true),
   };

@@ -88,6 +88,6 @@
   padding: max(7px, calc(var(--u) * 2.6)) max(9px, calc(var(--u) * 3));
   font-size: max(11px, calc(var(--u) * 3.8));
 }
-.pfww-root .pfw-size-step {
-  font-size: max(16px, calc(var(--u) * 6));
+.pfww-root .pfw-size-chip {
+  font-size: max(13px, calc(var(--u) * 4.4));
 }

@@ -72,6 +72,9 @@ export default function PrayerWidget() {
       if (type === session.prayerType) session.stopPraying();
     } else {
       clearError();
+      // WE PRAY: 30-min group cooldown per device (also after an early stop) —
+      // show the notice instead of the pickers; I PRAY stays usable.
+      if (type === "group" && session.checkGroupCooldown()) return;
       pendingTypeRef.current = type;
       setPickerOpen(true);
     }
@@ -163,8 +166,8 @@ export default function PrayerWidget() {
             {session.error && (
               <motion.p
                 key="err"
-                className="pfw-toast"
-                role="alert"
+                className={`pfw-toast ${session.errorTone === "info" ? "is-info" : ""}`}
+                role={session.errorTone === "info" ? "status" : "alert"}
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 4 }}

@@ -45,9 +45,14 @@ export interface LivePrayerRow {
   participant_count?: number | null;
 }
 
-/** Group size limits (individual prayers are always 1 person). */
+/** Group size limits (individual prayers are always 1 person). "10+" is stored as 10. */
 export const MIN_GROUP_PARTICIPANTS = 2;
-export const MAX_PARTICIPANTS = 500;
+export const MAX_PARTICIPANTS = 10;
+/** Selectable group sizes: 2…9 and 10 (shown as "10+"). */
+export const GROUP_SIZE_OPTIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+export function formatGroupSize(n: number): string {
+  return n >= MAX_PARTICIPANTS ? `${MAX_PARTICIPANTS}+` : String(n);
+}
 
 /** Number of people a prayer row represents — old / NULL / invalid rows count as 1. */
 export function getRowParticipants(row: Pick<LivePrayerRow, "participant_count">): number {
@@ -56,12 +61,23 @@ export function getRowParticipants(row: Pick<LivePrayerRow, "participant_count">
   return Math.min(MAX_PARTICIPANTS, Math.floor(n));
 }
 
-/** Server/client validation: individual → 1, group → clamp to [2, 500] (default 2). */
+/** Client-side normalisation: individual → 1, group → clamp to [2, 10] (default 2). */
 export function normalizeParticipantCount(type: PrayerType, value: unknown): number {
   if (type !== "group") return 1;
   const n = Math.floor(Number(value));
   if (!Number.isFinite(n)) return MIN_GROUP_PARTICIPANTS;
   return Math.min(MAX_PARTICIPANTS, Math.max(MIN_GROUP_PARTICIPANTS, n));
+}
+
+/**
+ * Strict server-side validation: individual → 1 (whatever was sent);
+ * group → an integer 2..10, otherwise null (→ 400).
+ */
+export function validateParticipantCount(type: PrayerType, value: unknown): number | null {
+  if (type !== "group") return 1;
+  if (typeof value !== "number" || !Number.isInteger(value)) return null;
+  if (value < MIN_GROUP_PARTICIPANTS || value > MAX_PARTICIPANTS) return null;
+  return value;
 }
 
 /** Expiry timestamp (ms) of a prayer row — `expires_at`, else `started_at + duration`. */
@@ -131,6 +147,9 @@ let liveSelectLevel = 0;
 export function isMissingColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
   if (error.code === "42703" || error.code === "PGRST204") return true;
+  // Any other explicit error code (e.g. P0001 from the group-cooldown trigger) is NOT a
+  // missing column — never fall back to an insert without prayer_type for those.
+  if (error.code) return false;
   const msg = (error.message || "").toLowerCase();
   return msg.includes("prayer_type") || msg.includes("expires_at") || msg.includes("participant_count");
 }
